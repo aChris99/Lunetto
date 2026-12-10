@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lunetto Playlist</title>
+    <link rel="stylesheet" href="./styles/base.css" />
+  </head>
+  <body>
+    <div class="frame">
+      <header class="bar">
+        <span class="title">Playlist editor</span>
+        <span class="spacer"></span>
+        <button class="btn" data-action="hide-self" aria-label="Close playlist" title="Close (playback continues)">&times;</button>
+      </header>
+      <main class="list" id="list" data-nodrag>
+        <p class="note">Resizable. The list area follows the window.</p>
+        <p class="note" id="capacity"></p>
+        <pre class="hud" id="hud"></pre>
+      </main>
+    </div>
+    <script type="module" src="./src/playlist.ts"></script>
+  </body>
+</html>

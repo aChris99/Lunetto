@@ -1,0 +1,6 @@
+Generated: 2026-12-09T00:02:43Z
+ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers
+wavpack 5.6.0
+fdkaac 1.0.0
+opusenc opus-tools 0.2 (using libopus 1.4)
+Usage: [Input File] [Output File] [Mode]

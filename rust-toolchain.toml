@@ -1,0 +1,4 @@
+# The Rust version the backend was compiled and tested with. rustup installs it automatically.
+[toolchain]
+channel = "1.97.1"
+profile = "minimal"

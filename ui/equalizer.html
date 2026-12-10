@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lunetto Equalizer</title>
+    <link rel="stylesheet" href="./styles/base.css" />
+  </head>
+  <body>
+    <div class="frame">
+      <header class="bar">
+        <span class="title">Equalizer</span>
+        <span class="spacer"></span>
+        <button class="btn" data-action="hide-self" aria-label="Close equalizer" title="Close (playback continues)">&times;</button>
+      </header>
+      <main class="body">
+        <p class="note">Phase 1 placeholder. Fixed 480 &times; 180.</p>
+        <pre class="hud" id="hud"></pre>
+      </main>
+    </div>
+    <script type="module" src="./src/equalizer.ts"></script>
+  </body>
+</html>

@@ -1,0 +1,33 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Lunetto</title>
+    <link rel="stylesheet" href="./styles/base.css" />
+  </head>
+  <body>
+    <div class="frame">
+      <header class="bar">
+        <span class="title">Lunetto</span>
+        <span class="spacer"></span>
+        <button class="btn" data-action="toggle:equalizer" aria-pressed="true" title="Show or hide the equalizer">EQ</button>
+        <button class="btn" data-action="toggle:playlist" aria-pressed="true" title="Show or hide the playlist">PL</button>
+        <button class="btn" data-action="quit" aria-label="Quit" title="Quit">&times;</button>
+      </header>
+      <main class="body">
+        <div class="cols">
+          <div class="col">
+            <p class="note">Phase 1 placeholder. Fixed 480 &times; 180. No audio yet.</p>
+            <pre class="hud" id="hud"></pre>
+          </div>
+          <div class="alpha-demo" aria-hidden="true">
+            <img src="./assets/alpha-test.png" alt="" width="120" height="44" />
+            <img src="./assets/alpha-test.svg" alt="" width="120" height="44" />
+          </div>
+        </div>
+      </main>
+    </div>
+    <script type="module" src="./src/player.ts"></script>
+  </body>
+</html>
