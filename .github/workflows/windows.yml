@@ -1,0 +1,21 @@
+name: Windows build
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    env:
+      # Link the C runtime statically so lunetto.exe needs no extra DLLs
+      RUSTFLAGS: -C target-feature=+crt-static
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup update stable && rustup default stable
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v6
+        with:
+          name: lunetto-windows-x64
+          path: |
+            target/release/lunetto.exe
+            LICENSE
+          if-no-files-found: error
