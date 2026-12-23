@@ -6,9 +6,13 @@ license = "Apache-2.0"
 build = "build.rs"
 
 [dependencies]
-slint = "1.8"
-rodio = { version = "0.20", default-features = false, features = ["symphonia-mp3","symphonia-flac","symphonia-wav","symphonia-vorbis","symphonia-aac","symphonia-isomp4"] }
+slint = { version = "1.8", features = ["raw-window-handle-06"] }
+rodio = { version = "0.21", default-features = false, features = ["playback","symphonia-mp3","symphonia-flac","symphonia-wav","symphonia-vorbis","symphonia-aac","symphonia-isomp4"] }
 rfd = "0.15"
+
+[target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
+windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 slint-build = "1.8"
