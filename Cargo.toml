@@ -1,0 +1,14 @@
+[package]
+name = "lunetto"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+build = "build.rs"
+
+[dependencies]
+slint = "1.8"
+rodio = { version = "0.20", default-features = false, features = ["symphonia-mp3","symphonia-flac","symphonia-wav","symphonia-vorbis","symphonia-aac","symphonia-isomp4"] }
+rfd = "0.15"
+
+[build-dependencies]
+slint-build = "1.8"
