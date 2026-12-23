@@ -1,18 +1,18 @@
 //! Audio engine: runs on its own thread and knows nothing about the GUI.
-use rodio::{Decoder, OutputStream, Sink, Source};
+use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
 use std::{fs::File, io::BufReader, path::PathBuf, sync::{mpsc, Arc, Mutex}, time::Duration};
 
 pub enum Cmd { Load(PathBuf), Play, Pause, Stop, Seek(f32), Volume(f32) }
 
 #[derive(Default, Clone)]
-pub struct Status { pub position: f32, pub duration: f32, pub finished: bool, pub error: Option<String> }
+pub struct Status { pub position: f32, pub duration: f32, pub finished: bool, pub state: &'static str, pub error: Option<String> }
 
 pub fn start() -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
     let (tx, rx) = mpsc::channel();
     let status = Arc::new(Mutex::new(Status::default()));
     let shared = status.clone();
     std::thread::spawn(move || {
-        let Ok((_stream, handle)) = OutputStream::try_default() else {
+        let Ok(stream) = OutputStreamBuilder::open_default_stream() else {
             shared.lock().unwrap().error = Some("No audio output device".into());
             return;
         };
@@ -21,9 +21,12 @@ pub fn start() -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
         let mut volume = 0.8;
         let open = |p: &PathBuf, volume: f32| -> Result<(Sink, f32), String> {
             let file = File::open(p).map_err(|e| e.to_string())?;
-            let source = Decoder::new(BufReader::new(file)).map_err(|e| e.to_string())?;
+            // FLAC seeking needs the stream length, which Decoder::new does not pass on
+            let len = file.metadata().map_err(|e| e.to_string())?.len();
+            let source = Decoder::builder().with_data(BufReader::new(file)).with_byte_len(len).with_seekable(true)
+                .build().map_err(|e| e.to_string())?;
             let duration = source.total_duration().map_or(0.0, |d| d.as_secs_f32());
-            let sink = Sink::try_new(&handle).map_err(|e| e.to_string())?;
+            let sink = Sink::connect_new(stream.mixer());
             sink.set_volume(volume);
             sink.append(source);
             Ok((sink, duration))
@@ -36,7 +39,7 @@ pub fn start() -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
             match cmd {
                 Ok(Cmd::Load(p)) => { path = Some(p); sink = None; *st = Status::default(); }
                 Ok(Cmd::Stop) => { sink = None; st.position = 0.0; st.finished = false; }
-                Ok(Cmd::Pause) => if let Some(s) = &sink { s.pause() },
+                Ok(Cmd::Pause) => if let Some(s) = &sink { if s.is_paused() { s.play() } else { s.pause() } },
                 Ok(Cmd::Volume(v)) => { volume = v; if let Some(s) = &sink { s.set_volume(v) } }
                 Ok(Cmd::Seek(t)) => if let Some(s) = &sink {
                     if let Err(e) = s.try_seek(Duration::from_secs_f32(t.max(0.0))) { st.error = Some(format!("Seek failed: {e}")); }
@@ -59,6 +62,7 @@ pub fn start() -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
                 st.position = s.get_pos().as_secs_f32();
                 if s.empty() { st.finished = true; sink = None; }
             }
+            st.state = match &sink { None => "Stopped", Some(s) if s.is_paused() => "Paused", _ => "Playing" };
         }
     });
     (tx, status)
