@@ -2,12 +2,12 @@
 use rodio::{Decoder, OutputStreamBuilder, Sink, Source};
 use std::{fs::File, io::BufReader, path::PathBuf, sync::{mpsc, Arc, Mutex}, time::Duration};
 
-pub enum Cmd { Load(PathBuf), Play, Pause, Stop, Seek(f32), Volume(f32) }
+pub enum Cmd { Load(PathBuf), Play, Toggle, Stop, Seek(f32), Volume(f32) }
 
 #[derive(Default, Clone)]
 pub struct Status { pub position: f32, pub duration: f32, pub finished: bool, pub state: &'static str, pub error: Option<String> }
 
-pub fn start() -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
+pub fn start(eq: Arc<crate::eq::Settings>) -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
     let (tx, rx) = mpsc::channel();
     let status = Arc::new(Mutex::new(Status::default()));
     let shared = status.clone();
@@ -28,18 +28,19 @@ pub fn start() -> (mpsc::Sender<Cmd>, Arc<Mutex<Status>>) {
             let duration = source.total_duration().map_or(0.0, |d| d.as_secs_f32());
             let sink = Sink::connect_new(stream.mixer());
             sink.set_volume(volume);
-            sink.append(source);
+            sink.append(crate::eq::Equalized::new(source, eq.clone()));
             Ok((sink, duration))
         };
         loop {
             let cmd = rx.recv_timeout(Duration::from_millis(100));
             let mut st = shared.lock().unwrap();
             // Checked first: the match below moves the path out of `cmd`
-            let play = matches!(cmd, Ok(Cmd::Play));
+            let play = matches!(cmd, Ok(Cmd::Play))
+                || (matches!(cmd, Ok(Cmd::Toggle)) && sink.as_ref().map_or(true, |s| s.is_paused()));
             match cmd {
                 Ok(Cmd::Load(p)) => { path = Some(p); sink = None; *st = Status::default(); }
                 Ok(Cmd::Stop) => { sink = None; st.position = 0.0; st.finished = false; }
-                Ok(Cmd::Pause) => if let Some(s) = &sink { if s.is_paused() { s.play() } else { s.pause() } },
+                Ok(Cmd::Toggle) => if let Some(s) = &sink { if !play { s.pause() } },
                 Ok(Cmd::Volume(v)) => { volume = v; if let Some(s) = &sink { s.set_volume(v) } }
                 Ok(Cmd::Seek(t)) => if let Some(s) = &sink {
                     if let Err(e) = s.try_seek(Duration::from_secs_f32(t.max(0.0))) { st.error = Some(format!("Seek failed: {e}")); }

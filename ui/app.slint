@@ -1,4 +1,4 @@
-import { Slider, ListView, Palette } from "std-widgets.slint";
+import { Slider, ListView, Palette, ComboBox, CheckBox } from "std-widgets.slint";
 
 component Btn inherits Rectangle {
     in property <string> text;
@@ -13,10 +13,12 @@ component Btn inherits Rectangle {
 }
 component Bar inherits Rectangle {
     in property <string> text;
-    callback moved(length, length);
+    callback moved(length, length, bool);
+    property <bool> detach;
     callback close;
     height: 24px; background: #4b2e83;
-    t := TouchArea { moved => { root.moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
+    t := TouchArea { pointer-event(e) => { if e.kind == PointerEventKind.down { root.detach = e.modifiers.shift; } }
+        moved => { root.moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y, root.detach); } }
     Text { x: 8px; text: root.text; color: #ffd45c; font-weight: 700; }
     Btn { x: parent.width - 28px; y: 1px; width: 26px; height: 22px; text: "×"; clicked => { root.close(); } }
 }
@@ -34,10 +36,10 @@ export component Main inherits Window {
     callback command(int);
     callback seek(float);
     callback set-volume(float);
-    callback drag(length, length);
+    callback drag(length, length, bool);
     init => { Palette.color-scheme = ColorScheme.dark; }
     VerticalLayout {
-        Bar { text: "☾ Lunetto"; moved(x, y) => { root.drag(x, y); } close => { root.command(6); } }
+        Bar { text: "☾ Lunetto"; moved(x, y, d) => { root.drag(x, y, d); } close => { root.command(6); } }
         VerticalLayout {
             padding: 8px; spacing: 4px;
             Text { text: root.track; color: white; overflow: elide; }
@@ -54,13 +56,13 @@ export component Main inherits Window {
             HorizontalLayout {
                 spacing: 4px;
                 Btn { icon: "M 0 0 H 2 V 10 H 0 Z M 10 0 L 2 5 L 10 10 Z"; clicked => { root.command(0); } }
-                Btn { icon: "M 1 0 L 10 5 L 1 10 Z"; clicked => { root.command(1); } }
-                Btn { icon: "M 1 0 H 4 V 10 H 1 Z M 6 0 H 9 V 10 H 6 Z"; clicked => { root.command(2); } }
+                Btn { icon: root.state == "Playing" ? "M 1 0 H 4 V 10 H 1 Z M 6 0 H 9 V 10 H 6 Z" : "M 1 0 L 10 5 L 1 10 Z"; clicked => { root.command(1); } }
                 Btn { icon: "M 0 0 H 10 V 10 H 0 Z"; clicked => { root.command(3); } }
                 Btn { icon: "M 0 0 L 8 5 L 0 10 Z M 8 0 H 10 V 10 H 8 Z"; clicked => { root.command(4); } }
+                Btn { text: "EQ"; clicked => { root.command(7); } }
                 Btn { text: "PL"; clicked => { root.command(5); } }
                 Text { text: "Vol"; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
-                Slider { width: 80px; maximum: 1; value <=> root.volume; changed(v) => { root.set-volume(v); } }
+                Slider { width: 70px; maximum: 1; value <=> root.volume; changed(v) => { root.set-volume(v); } }
             }
         }
     }
@@ -74,10 +76,10 @@ export component Playlist inherits Window {
     in-out property <int> selected: -1;
     callback play(int);
     callback edit(int);
-    callback drag(length, length);
+    callback drag(length, length, bool);
     callback resize(length);
     VerticalLayout {
-        Bar { text: "Playlist"; moved(x, y) => { root.drag(x, y); } close => { root.hide-me(); } }
+        Bar { text: "Playlist"; moved(x, y, d) => { root.drag(x, y, d); } close => { root.hide-me(); } }
         ListView {
             for name[i] in root.tracks: Rectangle {
                 height: 22px;
@@ -100,4 +102,39 @@ export component Playlist inherits Window {
         }
     }
     callback hide-me;
+}
+
+export component Equalizer inherits Window {
+    title: "Lunetto Equalizer"; no-frame: true; width: 360px; height: 180px; background: #17131f;
+    in property <[float]> gains;
+    in-out property <bool> enabled: true;
+    callback band(int, float);
+    callback toggled;
+    callback preset(int);
+    callback drag(length, length, bool);
+    callback hide-me;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    VerticalLayout {
+        Bar { text: "Equalizer"; moved(x, y, d) => { root.drag(x, y, d); } close => { root.hide-me(); } }
+        HorizontalLayout {
+            padding: 6px; spacing: 8px;
+            CheckBox { text: "On"; checked <=> root.enabled; toggled => { root.toggled(); } }
+            ComboBox { model: ["Flat", "Rock", "Pop", "Jazz", "Bass boost", "Treble boost"]; current-index: 0; selected => { root.preset(self.current-index); } }
+        }
+        HorizontalLayout {
+            padding-left: 6px; padding-right: 6px; padding-bottom: 4px;
+            for gain[i] in root.gains: VerticalLayout {
+                Rectangle {
+                    Rectangle { width: 2px; background: #3d3058; }
+                    Rectangle { width: 18px; height: 8px; border-radius: 2px; background: #ffd45c; y: (12 - gain) / 24 * (parent.height - self.height); }
+                    t := TouchArea {
+                        function apply() { root.band(i, clamp(12 - (self.mouse-y - 4px) / (self.height - 8px) * 24, -12, 12)); }
+                        moved => { self.apply(); }
+                        pointer-event(e) => { if e.kind == PointerEventKind.down { self.apply(); } }
+                    }
+                }
+                Text { text: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i]; color: #b79cff; font-size: 10px; horizontal-alignment: center; }
+            }
+        }
+    }
 }

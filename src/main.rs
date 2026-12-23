@@ -1,17 +1,29 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
+mod eq;
+mod snap;
 mod playlist;
 use audio::Cmd;
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 slint::include_modules!();
 
-fn move_by(w: &slint::Window, dx: f32, dy: f32) {
-    let (p, s) = (w.position(), w.scale_factor());
-    w.set_position(slint::PhysicalPosition::new(p.x + (dx * s) as i32, p.y + (dy * s) as i32));
+/// Drags one window, carrying and snapping whatever the snapping rules say.
+fn drag(windows: [&slint::Window; 3], dragged: usize, dx: f32, dy: f32, detach: bool) {
+    let scale = windows[dragged].scale_factor();
+    let visible: Vec<usize> = (0..3).filter(|&i| windows[i].is_visible()).collect();
+    let mut rects: Vec<snap::Rect> = visible.iter().map(|&i| {
+        let (p, s) = (windows[i].position(), windows[i].size());
+        snap::Rect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
+    }).collect();
+    let Some(index) = visible.iter().position(|&i| i == dragged) else { return };
+    snap::drag(&mut rects, index, (dx * scale).round() as i32, (dy * scale).round() as i32, detach, (12.0 * scale) as i32);
+    for (&i, r) in visible.iter().zip(&rects) {
+        windows[i].set_position(slint::PhysicalPosition::new(r.x, r.y));
+    }
 }
 
-/// Makes the playlist an owned window, so Windows gives both a single taskbar entry.
+/// Makes a window owned by the player, so Windows gives them a single taskbar entry.
 #[cfg(windows)]
 fn share_taskbar(owner: &slint::Window, child: &slint::Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -24,9 +36,12 @@ fn share_taskbar(owner: &slint::Window, child: &slint::Window) {
     let (Some(o), Some(c)) = (hwnd(owner), hwnd(child)) else { return };
     // SAFETY: both handles belong to live windows on this (the UI) thread
     unsafe {
-        if GetWindowLongPtrW(c, GWLP_HWNDPARENT) != o as isize {
+        // winit sets WS_EX_APPWINDOW, which forces a taskbar button even on owned windows
+        let style = GetWindowLongPtrW(c, GWL_EXSTYLE);
+        if GetWindowLongPtrW(c, GWLP_HWNDPARENT) != o as isize || style as u32 & WS_EX_APPWINDOW != 0 {
             ShowWindow(c, SW_HIDE); // re-showing refreshes the taskbar
             SetWindowLongPtrW(c, GWLP_HWNDPARENT, o as isize);
+            SetWindowLongPtrW(c, GWL_EXSTYLE, style & !(WS_EX_APPWINDOW as isize));
             ShowWindow(c, SW_SHOWNA);
         }
     }
@@ -35,7 +50,27 @@ fn share_taskbar(owner: &slint::Window, child: &slint::Window) {
 fn main() -> Result<(), slint::PlatformError> {
     let main = Main::new()?;
     let pl = Playlist::new()?;
-    let (tx, status) = audio::start();
+    let equalizer = Equalizer::new()?;
+    let settings = std::sync::Arc::new(eq::Settings::default());
+    let gains = Rc::new(VecModel::from(vec![0.0f32; 10]));
+    equalizer.set_gains(ModelRc::from(gains.clone()));
+    let apply = {
+        let (e, gains, settings) = (equalizer.as_weak(), gains.clone(), settings.clone());
+        Rc::new(move || {
+            let Some(e) = e.upgrade() else { return };
+            let mut g = [0.0; 10];
+            for (i, v) in gains.iter().enumerate().take(10) { g[i] = v; }
+            settings.set(e.get_enabled(), g);
+        })
+    };
+    apply();
+    equalizer.on_toggled({ let apply = apply.clone(); move || apply() });
+    equalizer.on_band({ let (apply, gains) = (apply.clone(), gains.clone()); move |i, v| { gains.set_row_data(i as usize, v); apply(); } });
+    equalizer.on_preset({ let (apply, gains) = (apply.clone(), gains.clone()); move |p| {
+        if let Some(preset) = eq::PRESETS.get(p as usize) { gains.set_vec(preset.to_vec()); apply(); }
+    } });
+    equalizer.on_hide_me({ let w = equalizer.as_weak(); move || if let Some(w) = w.upgrade() { let _ = w.hide(); } });
+    let (tx, status) = audio::start(settings.clone());
     let list = Rc::new(RefCell::new(playlist::List::default()));
 
     let refresh = {
@@ -62,18 +97,21 @@ fn main() -> Result<(), slint::PlatformError> {
     main.on_command({
         let weak_main = main.as_weak();
         let (list, tx, play, pl) = (list.clone(), tx.clone(), play.clone(), pl.as_weak());
+        let weak_eq = equalizer.as_weak();
         move |c| {
             let cur = list.borrow().current;
             if let (true, Some(m)) = (c < 5, weak_main.upgrade()) { m.set_message("".into()); }
             match c {
                 // On the first track, or with none selected, (re)start the first one
                 0 => play(cur.and_then(|i| i.checked_sub(1)).unwrap_or(0)),
-                1 => match cur { Some(_) => { let _ = tx.send(Cmd::Play); } None => play(0) },
-                2 => { let _ = tx.send(Cmd::Pause); }
+                1 => match cur { Some(_) => { let _ = tx.send(Cmd::Toggle); } None => play(0) },
                 3 => { let _ = tx.send(Cmd::Stop); }
                 4 => play(cur.map_or(0, |i| i + 1)),
                 5 => if let Some(pl) = pl.upgrade() {
                     let _ = if pl.window().is_visible() { pl.hide() } else { pl.show() };
+                },
+                7 => if let Some(e) = weak_eq.upgrade() {
+                    let _ = if e.window().is_visible() { e.hide() } else { e.show() };
                 },
                 _ => { let _ = slint::quit_event_loop(); }
             }
@@ -82,8 +120,18 @@ fn main() -> Result<(), slint::PlatformError> {
     main.window().on_close_requested(|| { let _ = slint::quit_event_loop(); slint::CloseRequestResponse::HideWindow });
     main.on_seek({ let (tx, w) = (tx.clone(), main.as_weak()); move |t| { if let Some(m) = w.upgrade() { m.set_message("".into()); } let _ = tx.send(Cmd::Seek(t)); } });
     main.on_set_volume({ let tx = tx.clone(); move |v| { let _ = tx.send(Cmd::Volume(v)); } });
-    main.on_drag({ let w = main.as_weak(); move |x, y| if let Some(w) = w.upgrade() { move_by(w.window(), x, y) } });
-    pl.on_drag({ let w = pl.as_weak(); move |x, y| if let Some(w) = w.upgrade() { move_by(w.window(), x, y) } });
+    macro_rules! wire_drag {
+        ($window:ident, $index:expr) => {{
+            let (m, e, p) = (main.as_weak(), equalizer.as_weak(), pl.as_weak());
+            $window.on_drag(move |x, y, detach| {
+                let (Some(m), Some(e), Some(p)) = (m.upgrade(), e.upgrade(), p.upgrade()) else { return };
+                drag([m.window(), e.window(), p.window()], $index, x, y, detach);
+            });
+        }};
+    }
+    wire_drag!(main, 0);
+    wire_drag!(equalizer, 1);
+    wire_drag!(pl, 2);
     pl.on_hide_me({ let w = pl.as_weak(); move || if let Some(w) = w.upgrade() { let _ = w.hide(); } });
     pl.on_resize({ let w = pl.as_weak(); move |dy| if let Some(w) = w.upgrade() {
         let win = w.window();
@@ -111,13 +159,17 @@ fn main() -> Result<(), slint::PlatformError> {
     let timer = slint::Timer::default();
     let weak = main.as_weak();
     #[cfg(windows)]
-    let weak_pl = pl.as_weak();
+    let (weak_pl, weak_eq) = (pl.as_weak(), equalizer.as_weak());
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
         let Some(m) = weak.upgrade() else { return };
         // Checked on every tick: the native window appears late and may be recreated
         #[cfg(windows)]
         if let Some(pl) = weak_pl.upgrade() {
             if pl.window().is_visible() { share_taskbar(m.window(), pl.window()); }
+        }
+        #[cfg(windows)]
+        if let Some(e) = weak_eq.upgrade() {
+            if e.window().is_visible() { share_taskbar(m.window(), e.window()); }
         }
         let st = {
             let mut s = status.lock().unwrap();

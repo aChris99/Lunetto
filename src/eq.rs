@@ -1,0 +1,100 @@
+//! Ten-band peaking equalizer applied to the decoded samples.
+use rodio::{source::SeekError, ChannelCount, SampleRate, Source};
+use std::{f64::consts::PI, sync::{Arc, Mutex, atomic::{AtomicU32, Ordering}}, time::Duration};
+
+pub const FREQS: [f64; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
+pub const PRESETS: [[f32; 10]; 6] = [
+    [0.; 10],
+    [5., 4., 3., 1., -1., -1., 1., 3., 4., 4.], // Rock
+    [-1., 0., 2., 4., 4., 3., 1., 0., -1., -1.], // Pop
+    [3., 2., 1., 2., -1., -1., 0., 1., 2., 3.], // Jazz
+    [7., 6., 4., 2., 0., 0., 0., 0., 0., 0.], // Bass
+    [0., 0., 0., 0., 0., 1., 2., 4., 6., 7.], // Treble
+];
+
+#[derive(Default)]
+pub struct Settings { version: AtomicU32, values: Mutex<(bool, [f32; 10])> }
+impl Settings {
+    pub fn set(&self, enabled: bool, gains: [f32; 10]) {
+        *self.values.lock().unwrap() = (enabled, gains);
+        self.version.fetch_add(1, Ordering::Release);
+    }
+}
+
+pub struct Equalized<S> {
+    input: S, settings: Arc<Settings>, seen: u32, format: (ChannelCount, SampleRate), channel: usize,
+    preamp: f64, bands: Vec<[f64; 5]>, state: Vec<[f64; 2]>,
+}
+impl<S: Source> Equalized<S> {
+    pub fn new(input: S, settings: Arc<Settings>) -> Self {
+        let mut s = Self { input, settings, seen: 0, format: (0, 0), channel: 0, preamp: 1.0, bands: vec![], state: vec![] };
+        s.update();
+        s
+    }
+    fn update(&mut self) {
+        let format = (self.input.channels(), self.input.sample_rate());
+        let version = self.settings.version.load(Ordering::Acquire);
+        if format == self.format && version == self.seen { return; }
+        let (on, gains) = *self.settings.values.lock().unwrap();
+        self.seen = version;
+        self.bands.clear();
+        let mut boost = 0f32;
+        for (&f, &g) in FREQS.iter().zip(&gains) {
+            if !on || g == 0.0 || f >= format.1 as f64 * 0.45 { continue; }
+            boost = boost.max(g);
+            let (a, w) = (10f64.powf(g as f64 / 40.0), 2.0 * PI * f / format.1 as f64);
+            let (alpha, cos) = (w.sin() / (2.0 * 1.41), w.cos());
+            let a0 = 1.0 + alpha / a;
+            self.bands.push([(1.0 + alpha * a) / a0, -2.0 * cos / a0, (1.0 - alpha * a) / a0, -2.0 * cos / a0, (1.0 - alpha / a) / a0]);
+        }
+        // Headroom so that boosted bands do not clip
+        self.preamp = 10f64.powf(-boost as f64 / 20.0);
+        self.format = format;
+        self.state = vec![[0.0; 2]; 10 * format.0 as usize];
+        self.channel = 0;
+    }
+}
+impl<S: Source> Iterator for Equalized<S> {
+    type Item = f32;
+    fn next(&mut self) -> Option<f32> {
+        if self.channel == 0 { self.update(); }
+        let mut x = self.input.next()? as f64 * self.preamp;
+        for (i, c) in self.bands.iter().enumerate() {
+            let z = &mut self.state[self.channel * 10 + i];
+            let y = c[0] * x + z[0];
+            *z = [c[1] * x - c[3] * y + z[1], c[2] * x - c[4] * y];
+            x = y;
+        }
+        self.channel = (self.channel + 1) % (self.format.0 as usize).max(1);
+        Some(x as f32)
+    }
+}
+impl<S: Source> Source for Equalized<S> {
+    fn current_span_len(&self) -> Option<usize> { self.input.current_span_len() }
+    fn channels(&self) -> ChannelCount { self.input.channels() }
+    fn sample_rate(&self) -> SampleRate { self.input.sample_rate() }
+    fn total_duration(&self) -> Option<Duration> { self.input.total_duration() }
+    fn try_seek(&mut self, t: Duration) -> Result<(), SeekError> {
+        self.input.try_seek(t)?;
+        self.state.fill([0.0; 2]);
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn peak(on: bool, gain: f32) -> f32 {
+        let tone: Vec<f32> = (0..44100).map(|i| (i as f32 * 1000.0 / 44100.0 * std::f32::consts::TAU).sin() * 0.2).collect();
+        let s = Arc::new(Settings::default());
+        let mut g = [0.0; 10];
+        g[5] = gain;
+        s.set(on, g);
+        Equalized::new(rodio::buffer::SamplesBuffer::new(1, 44100, tone), s).skip(22050).fold(0.0, |m, v| m.max(v.abs()))
+    }
+    #[test]
+    fn changes_audio_only_when_enabled() {
+        assert!((peak(false, -12.0) - 0.2).abs() < 0.005);
+        assert!((peak(true, -12.0) - 0.05).abs() < 0.005); // -12 dB
+    }
+}
