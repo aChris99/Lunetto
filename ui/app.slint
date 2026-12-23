@@ -2,10 +2,13 @@ import { Slider, ListView, Palette } from "std-widgets.slint";
 
 component Btn inherits Rectangle {
     in property <string> text;
+    in property <string> icon;
     callback clicked;
-    height: 26px; min-width: 40px; border-radius: 4px;
+    height: 26px; min-width: 34px; border-radius: 4px;
     background: t.pressed ? #7c4dcc : t.has-hover ? #3d3058 : #2a2240;
     Text { text: root.text; color: #ffd45c; }
+    // Drawn shapes, so the icons do not depend on installed fonts
+    if root.icon != "": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; fill: #ffd45c; commands: root.icon; }
     t := TouchArea { clicked => { root.clicked(); } }
 }
 component Bar inherits Rectangle {
@@ -19,9 +22,11 @@ component Bar inherits Rectangle {
 }
 
 export component Main inherits Window {
-    title: "Lunetto"; no-frame: true; width: 360px; height: 170px; background: #17131f;
+    title: "Lunetto"; no-frame: true; width: 360px; height: 180px; background: #17131f;
     in property <string> track: "No track";
     in property <string> time: "0:00 / 0:00";
+    in property <string> state: "Stopped";
+    in property <string> message;
     in property <float> duration: 1;
     in-out property <float> position;
     in-out property <float> volume: 0.8;
@@ -36,22 +41,27 @@ export component Main inherits Window {
         VerticalLayout {
             padding: 8px; spacing: 4px;
             Text { text: root.track; color: white; overflow: elide; }
-            Text { text: root.time; color: #ffd45c; font-size: 18px; }
+            HorizontalLayout {
+                Text { text: root.time; color: #ffd45c; font-size: 18px; }
+                Text { text: root.state; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
+            }
             Slider {
                 maximum: root.duration; value <=> root.position;
                 changed => { root.seeking = true; }
                 released(v) => { root.seek(v); root.seeking = false; }
             }
+            Text { height: 28px; text: root.message; color: #ff9d9d; font-size: 11px; wrap: word-wrap; overflow: elide; }
             HorizontalLayout {
                 spacing: 4px;
-                Btn { text: "⏮"; clicked => { root.command(0); } }
-                Btn { text: "▶"; clicked => { root.command(1); } }
-                Btn { text: "⏸"; clicked => { root.command(2); } }
-                Btn { text: "⏹"; clicked => { root.command(3); } }
-                Btn { text: "⏭"; clicked => { root.command(4); } }
+                Btn { icon: "M 0 0 H 2 V 10 H 0 Z M 10 0 L 2 5 L 10 10 Z"; clicked => { root.command(0); } }
+                Btn { icon: "M 1 0 L 10 5 L 1 10 Z"; clicked => { root.command(1); } }
+                Btn { icon: "M 1 0 H 4 V 10 H 1 Z M 6 0 H 9 V 10 H 6 Z"; clicked => { root.command(2); } }
+                Btn { icon: "M 0 0 H 10 V 10 H 0 Z"; clicked => { root.command(3); } }
+                Btn { icon: "M 0 0 L 8 5 L 0 10 Z M 8 0 H 10 V 10 H 8 Z"; clicked => { root.command(4); } }
                 Btn { text: "PL"; clicked => { root.command(5); } }
+                Text { text: "Vol"; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
+                Slider { width: 80px; maximum: 1; value <=> root.volume; changed(v) => { root.set-volume(v); } }
             }
-            Slider { maximum: 1; value <=> root.volume; changed(v) => { root.set-volume(v); } }
         }
     }
 }
