@@ -4,7 +4,7 @@ use std::{f64::consts::PI, sync::{Arc, Mutex, atomic::{AtomicU32, Ordering}}, ti
 
 pub const FREQS: [f64; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
 #[derive(Default)]
-pub struct Settings { version: AtomicU32, values: Mutex<(bool, [f32; 11])> }
+pub struct Settings { pub tap: crate::spectrum::Tap, version: AtomicU32, values: Mutex<(bool, [f32; 11])> }
 impl Settings {
     pub fn set(&self, enabled: bool, gains: [f32; 11]) {
         *self.values.lock().unwrap() = (enabled, gains);
@@ -14,11 +14,11 @@ impl Settings {
 
 pub struct Equalized<S> {
     input: S, settings: Arc<Settings>, seen: u32, format: (ChannelCount, SampleRate), channel: usize,
-    preamp: f64, limit: f64, on: bool, bands: Vec<[f64; 5]>, state: Vec<[f64; 2]>,
+    batch: Vec<f32>, preamp: f64, limit: f64, on: bool, bands: Vec<[f64; 5]>, state: Vec<[f64; 2]>,
 }
 impl<S: Source> Equalized<S> {
     pub fn new(input: S, settings: Arc<Settings>) -> Self {
-        let mut s = Self { input, settings, seen: 0, format: (0, 0), channel: 0, preamp: 1.0, limit: 1.0, on: false, bands: vec![], state: vec![] };
+        let mut s = Self { input, settings, seen: 0, format: (0, 0), channel: 0, batch: vec![], preamp: 1.0, limit: 1.0, on: false, bands: vec![], state: vec![] };
         s.update();
         s
     }
@@ -53,6 +53,10 @@ impl<S: Source> Iterator for Equalized<S> {
             let y = c[0] * x + z[0];
             *z = [c[1] * x - c[3] * y + z[1], c[2] * x - c[4] * y];
             x = y;
+        }
+        if self.channel == 0 {
+            self.batch.push(x as f32);
+            if self.batch.len() >= 256 { self.settings.tap.push(&self.batch, self.format.1); self.batch.clear(); }
         }
         self.channel = (self.channel + 1) % (self.format.0 as usize).max(1);
         // Floating point has headroom inside the chain; only the output needs protecting.

@@ -1,10 +1,12 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
 mod eq;
+mod spectrum;
 mod presets;
 mod snap;
 mod playlist;
 use audio::Cmd;
+use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
 use std::{cell::RefCell, rc::Rc};
 slint::include_modules!();
@@ -79,7 +81,19 @@ fn share_taskbar(owner: &slint::Window, child: &slint::Window) {
     }
 }
 
+/// The player's native window, once it exists. Secondary windows are born owned by it.
+static OWNER: std::sync::atomic::AtomicIsize = std::sync::atomic::AtomicIsize::new(0);
+
 fn main() -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new().backend_name("winit".into()).with_winit_window_attributes_hook(|attributes| {
+        #[cfg(windows)]
+        {
+            use slint::winit_030::winit::platform::windows::WindowAttributesExtWindows;
+            let owner = OWNER.load(std::sync::atomic::Ordering::Relaxed);
+            if owner != 0 { return attributes.with_owner_window(owner as _).with_skip_taskbar(true); }
+        }
+        attributes
+    }).select()?;
     let main = Main::new()?;
     let pl = Playlist::new()?;
     let equalizer = Equalizer::new()?;
@@ -147,11 +161,13 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     };
     let play = {
+        let tap = settings.clone();
         let (list, tx, main, refresh) = (list.clone(), tx.clone(), main.as_weak(), refresh.clone());
         Rc::new(move |i: usize| {
             let Some(path) = list.borrow().tracks.get(i).cloned() else { return };
             list.borrow_mut().current = Some(i);
             if let Some(m) = main.upgrade() { m.set_track(playlist::name(&path).into()); }
+            tap.tap.clear();
             let _ = tx.send(Cmd::Load(path));
             let _ = tx.send(Cmd::Play);
             refresh();
@@ -166,11 +182,17 @@ fn main() -> Result<(), slint::PlatformError> {
             let cur = list.borrow().current;
             if let (true, Some(m)) = (c < 5, weak_main.upgrade()) { m.set_message("".into()); }
             match c {
-                // On the first track, or with none selected, (re)start the first one
-                0 => play(cur.and_then(|i| i.checked_sub(1)).unwrap_or(0)),
+                0 => {
+                    let shuffle = weak_main.upgrade().is_some_and(|m| m.get_shuffle());
+                    let i = list.borrow_mut().previous(shuffle);
+                    play(i)
+                }
                 1 => match cur { Some(_) => { let _ = tx.send(Cmd::Toggle); } None => play(0) },
                 3 => { let _ = tx.send(Cmd::Stop); }
-                4 => play(cur.map_or(0, |i| i + 1)),
+                4 => if let Some(m) = weak_main.upgrade() {
+                    let next = list.borrow_mut().next(m.get_shuffle(), m.get_repeat());
+                    if let Some(i) = next { play(i) }
+                },
                 5 => if let Some(pl) = pl.upgrade() {
                     let _ = if pl.window().is_visible() { pl.hide() } else { pl.show() };
                 },
@@ -214,7 +236,7 @@ fn main() -> Result<(), slint::PlatformError> {
             win.set_size(slint::LogicalSize::new(480.0, (size.height + dy).max(180.0)));
         }
     }});
-    pl.on_play({ let (play, w) = (play.clone(), main.as_weak()); move |i| { if let Some(m) = w.upgrade() { m.set_message("".into()); } play(i as usize) } });
+    pl.on_play({ let (play, w, list) = (play.clone(), main.as_weak(), list.clone()); move |i| { if let Some(m) = w.upgrade() { m.set_message("".into()); } list.borrow_mut().history.clear(); play(i as usize) } });
     pl.on_edit({
         let (list, tx, pl, refresh) = (list.clone(), tx.clone(), pl.as_weak(), refresh.clone());
         move |op| {
@@ -232,12 +254,21 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
+    let drop_list = list.clone();
     let timer = slint::Timer::default();
     let weak = main.as_weak();
+    let weak_first = pl.as_weak();
+    let (mut shown, mut failures) = (false, 0);
     #[cfg(windows)]
     let (weak_pl, weak_eq) = (pl.as_weak(), equalizer.as_weak());
     timer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), move || {
         let Some(m) = weak.upgrade() else { return };
+        #[cfg(windows)]
+        if let Some(h) = native(m.window()) { OWNER.store(h as isize, std::sync::atomic::Ordering::Relaxed); }
+        // The playlist waits for the player's window, so it never gets its own taskbar button
+        if !shown && (!cfg!(windows) || OWNER.load(std::sync::atomic::Ordering::Relaxed) != 0) {
+            if let Some(pl) = weak_first.upgrade() { shown = pl.show().is_ok(); }
+        }
         // Checked on every tick: the native window appears late and may be recreated
         #[cfg(windows)]
         if let Some(pl) = weak_pl.upgrade() {
@@ -266,13 +297,46 @@ fn main() -> Result<(), slint::PlatformError> {
             let name = l.current.and_then(|i| l.tracks.get(i)).map(|p| playlist::name(p)).unwrap_or_default();
             m.set_message(format!("{name}: {e}").into());
         }
-        if st.finished {
-            let next = list.borrow().current.map(|i| i + 1);
+        // Stop once every track has failed in a row, so Repeat cannot loop on broken files
+        if st.error.is_some() && st.finished { failures += 1; } else if st.position > 0.0 { failures = 0; }
+        if st.finished && failures < list.borrow().tracks.len().max(1) {
+            let next = list.borrow_mut().next(m.get_shuffle(), m.get_repeat());
             if let Some(i) = next { play(i) }
         }
     });
 
+    pl.window().on_winit_window_event({
+        let (list, pl, refresh) = (drop_list, pl.as_weak(), refresh.clone());
+        move |_, event| {
+            // Windows reports one event per file, in drop order
+            if let (WindowEvent::DroppedFile(file), Some(pl)) = (event, pl.upgrade()) {
+                let known = file.extension().and_then(|e| e.to_str())
+                    .is_some_and(|e| ["mp3","flac","wav","aac","ogg","m4a"].contains(&e.to_ascii_lowercase().as_str()));
+                if known {
+                    let sel = usize::try_from(pl.get_selected()).ok();
+                    list.borrow_mut().edit(0, sel, vec![file.clone()]);
+                    refresh();
+                }
+            }
+            EventResult::Propagate
+        }
+    });
+    let bars = Rc::new(VecModel::from(vec![0.0f32; 24]));
+    main.set_levels(ModelRc::from(bars.clone()));
+    let analyzer = slint::Timer::default();
+    let weak = main.as_weak();
+    analyzer.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(33), move || {
+        let Some(m) = weak.upgrade() else { return };
+        let state = m.get_state();
+        if state == "Stopped" { settings.tap.clear(); }
+        let levels = if state == "Playing" { settings.tap.levels(24) } else { vec![0.0; 24] };
+        for (i, level) in levels.into_iter().enumerate() {
+            let old = bars.row_data(i).unwrap_or(0.0);
+            let new = level.max(old - 0.06); // bars fall smoothly
+            if new != old { bars.set_row_data(i, new); }
+        }
+    });
+
     main.show()?;
-    pl.show()?;
     slint::run_event_loop()
 }

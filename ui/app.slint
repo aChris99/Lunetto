@@ -3,9 +3,10 @@ import { Slider, ListView, Palette, LineEdit } from "std-widgets.slint";
 component Btn inherits Rectangle {
     in property <string> text;
     in property <string> icon;
+    in property <bool> active;
     callback clicked;
     height: 26px; min-width: 34px; border-radius: 4px;
-    background: t.pressed ? #7c4dcc : t.has-hover ? #3d3058 : #2a2240;
+    background: root.active || t.pressed ? #7c4dcc : t.has-hover ? #3d3058 : #2a2240;
     Text { text: root.text; color: #ffd45c; }
     // Drawn shapes, so the icons do not depend on installed fonts
     if root.icon != "": Path { width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; fill: #ffd45c; commands: root.icon; }
@@ -21,12 +22,18 @@ component Bar inherits Rectangle {
     Btn { x: parent.width - 28px; y: 1px; width: 26px; height: 22px; text: "×"; clicked => { root.close(); } }
 }
 
+// Colors a skin can override
+export global Skin { in-out property <color> spectrum-low: #7c4dcc; in-out property <color> spectrum-high: #ffd45c; }
+
 export component Main inherits Window {
     title: "Lunetto"; no-frame: true; width: 480px; height: 180px; background: #17131f;
     in property <string> track: "No track";
     in property <string> time: "0:00";
     in property <string> state: "Stopped";
     in property <string> total: "0:00";
+    in property <[float]> levels;
+    in-out property <bool> shuffle;
+    in-out property <bool> repeat;
     property <bool> lit: true;
     changed state => { self.lit = true; }
     Timer { interval: 1s; running: root.state == "Paused"; triggered => { root.lit = !root.lit; } }
@@ -48,6 +55,15 @@ export component Main inherits Window {
             HorizontalLayout {
                 Text { text: root.time; color: #ffd45c; font-size: 18px; horizontal-stretch: 0; opacity: root.lit || root.state != "Paused" ? 1 : 0; }
                 Text { text: " / " + root.total; color: #ffd45c; font-size: 18px; horizontal-stretch: 0; }
+                HorizontalLayout {
+                    height: 30px; spacing: 2px;
+                    for level in root.levels: Rectangle {
+                        Rectangle {
+                            height: max(1px, parent.height * level); y: parent.height - self.height;
+                            background: @linear-gradient(0deg, Skin.spectrum-low, level > 0.6 ? Skin.spectrum-high : Skin.spectrum-low);
+                        }
+                    }
+                }
                 Text { text: root.state; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
             }
             Slider {
@@ -62,6 +78,8 @@ export component Main inherits Window {
                 Btn { icon: root.state == "Playing" ? "M 1 0 H 4 V 10 H 1 Z M 6 0 H 9 V 10 H 6 Z" : "M 1 0 L 10 5 L 1 10 Z"; clicked => { root.command(1); } }
                 Btn { icon: "M 0 0 H 10 V 10 H 0 Z"; clicked => { root.command(3); } }
                 Btn { icon: "M 0 0 L 8 5 L 0 10 Z M 8 0 H 10 V 10 H 8 Z"; clicked => { root.command(4); } }
+                Btn { text: "SHUF"; active: root.shuffle; clicked => { root.shuffle = !root.shuffle; } }
+                Btn { text: "REP"; active: root.repeat; clicked => { root.repeat = !root.repeat; } }
                 Btn { text: "EQ"; clicked => { root.command(7); } }
                 Btn { text: "PL"; clicked => { root.command(5); } }
                 Text { text: "Vol"; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
@@ -152,7 +170,24 @@ export component Equalizer inherits Window {
             padding: 4px; spacing: 8px;
             Btn { text: root.enabled ? "On" : "Off"; width: 44px; clicked => { root.enabled = !root.enabled; root.toggled(); } }
             Rectangle { }
-            Btn { text: "PRESETS"; width: 80px; clicked => { root.panel = 1; } }
+            Rectangle {
+                width: 80px; height: 26px; background: #2a2240; border-radius: 4px;
+                property <length> mx;
+                property <length> my;
+                Text { text: "PRESETS"; color: #ffd45c; }
+                TouchArea { clicked => { parent.mx = self.mouse-x; parent.my = self.mouse-y; menu.show(); } }
+                menu := PopupWindow {
+                    x: parent.mx - self.width; y: parent.my; width: 90px; height: 78px;
+                    Rectangle {
+                        background: #2a2240; border-color: #7c4dcc; border-width: 1px;
+                        VerticalLayout {
+                            Btn { text: "Load"; clicked => { root.panel = 2; } }
+                            Btn { text: "Save"; clicked => { root.panel = 3; } }
+                            Btn { text: "Delete"; clicked => { root.open-delete(); root.panel = 4; } }
+                        }
+                    }
+                }
+            }
         }
         HorizontalLayout {
             padding-left: 4px; padding-right: 4px; padding-bottom: 2px;
@@ -173,13 +208,6 @@ export component Equalizer inherits Window {
         TouchArea { }
         VerticalLayout {
             padding: 8px; spacing: 4px;
-            if root.panel == 1: VerticalLayout {
-                spacing: 4px;
-                Btn { text: "Load"; clicked => { root.panel = 2; } }
-                Btn { text: "Save"; clicked => { root.panel = 3; } }
-                Btn { text: "Delete"; clicked => { root.open-delete(); root.panel = 4; } }
-                Btn { text: "Cancel"; clicked => { root.panel = 0; } }
-            }
             if root.panel == 2: ListView {
                 for name[i] in root.names: Btn { text: name; clicked => { root.load(i); root.panel = 0; } }
             }
