@@ -11,7 +11,7 @@ fn touching(a: Rect, b: Rect) -> bool {
 }
 
 /// Moves window `i` and, unless `detach`, everything connected to it, then snaps to the others.
-pub fn drag(r: &mut [Rect], i: usize, dx: i32, dy: i32, detach: bool, dist: i32) {
+pub fn drag(r: &mut [Rect], i: usize, dx: i32, dy: i32, detach: bool, dist: i32, area: Option<Rect>) {
     let mut moving = vec![false; r.len()];
     moving[i] = true;
     if !detach {
@@ -24,7 +24,7 @@ pub fn drag(r: &mut [Rect], i: usize, dx: i32, dy: i32, detach: bool, dist: i32)
     let shift = |r: &mut [Rect], x: i32, y: i32| for (w, m) in r.iter_mut().zip(&moving) { if *m { w.x += x; w.y += y; } };
     shift(r, dx, dy);
     let (mut sx, mut sy): (Option<i32>, Option<i32>) = (None, None);
-    let better = |best: &mut Option<i32>, d: i32| if d.abs() <= dist && best.map_or(true, |b| d.abs() < b.abs()) { *best = Some(d) };
+    let better = |best: &mut Option<i32>, d: i32| if d.abs() < dist && best.map_or(true, |b| d.abs() < b.abs()) { *best = Some(d) };
     for (a, _) in r.iter().zip(&moving).filter(|p| *p.1) {
         for (b, _) in r.iter().zip(&moving).filter(|p| !*p.1) {
             if near(a.y, a.h, b.y, b.h, dist) {
@@ -33,6 +33,12 @@ pub fn drag(r: &mut [Rect], i: usize, dx: i32, dy: i32, detach: bool, dist: i32)
             if near(a.x, a.w, b.x, b.w, dist) {
                 for d in [b.y - (a.y + a.h), b.y + b.h - a.y, b.y - a.y, b.y + b.h - (a.y + a.h)] { better(&mut sy, d); }
             }
+        }
+    }
+    if let Some(s) = area {
+        for (a, _) in r.iter().zip(&moving).filter(|p| *p.1) {
+            for d in [s.x - a.x, s.x + s.w - (a.x + a.w)] { better(&mut sx, d); }
+            for d in [s.y - a.y, s.y + s.h - (a.y + a.h)] { better(&mut sy, d); }
         }
     }
     shift(r, sx.unwrap_or(0), sy.unwrap_or(0));
@@ -45,11 +51,13 @@ mod tests {
     #[test]
     fn snaps_moves_group_and_detaches() {
         let mut w = [r(0, 0), r(5, 58)];
-        drag(&mut w, 1, 0, 0, false, 12);
+        drag(&mut w, 1, 0, 0, false, 10, None);
         assert_eq!(w[1], r(0, 50));
-        drag(&mut w, 1, 30, 20, false, 12);
+        drag(&mut w, 1, 30, 20, false, 10, None);
         assert_eq!(w, [r(30, 20), r(30, 70)]);
-        drag(&mut w, 1, 0, 40, true, 12);
+        drag(&mut w, 1, 0, 40, true, 10, None);
         assert_eq!(w, [r(30, 20), r(30, 110)]);
+        drag(&mut w, 0, -23, -15, true, 10, Some(Rect { x: 0, y: 0, w: 800, h: 600 }));
+        assert_eq!(w[0], r(0, 0));
     }
 }

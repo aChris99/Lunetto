@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
 mod eq;
+mod presets;
 mod snap;
 mod playlist;
 use audio::Cmd;
@@ -9,7 +10,7 @@ use std::{cell::RefCell, rc::Rc};
 slint::include_modules!();
 
 /// Drags one window, carrying and snapping whatever the snapping rules say.
-fn drag(windows: [&slint::Window; 3], dragged: usize, dx: f32, dy: f32, detach: bool) {
+fn drag(windows: [&slint::Window; 3], dragged: usize, dx: f32, dy: f32, detach: bool, area: Option<snap::Rect>) {
     let scale = windows[dragged].scale_factor();
     let visible: Vec<usize> = (0..3).filter(|&i| windows[i].is_visible()).collect();
     let mut rects: Vec<snap::Rect> = visible.iter().map(|&i| {
@@ -17,10 +18,46 @@ fn drag(windows: [&slint::Window; 3], dragged: usize, dx: f32, dy: f32, detach: 
         snap::Rect { x: p.x, y: p.y, w: s.width as i32, h: s.height as i32 }
     }).collect();
     let Some(index) = visible.iter().position(|&i| i == dragged) else { return };
-    snap::drag(&mut rects, index, (dx * scale).round() as i32, (dy * scale).round() as i32, detach, (12.0 * scale) as i32);
+    snap::drag(&mut rects, index, (dx * scale).round() as i32, (dy * scale).round() as i32, detach, (10.0 * scale).round() as i32, area);
     for (&i, r) in visible.iter().zip(&rects) {
         windows[i].set_position(slint::PhysicalPosition::new(r.x, r.y));
     }
+}
+
+#[cfg(windows)]
+fn native(w: &slint::Window) -> Option<*mut core::ffi::c_void> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    let handle = w.window_handle();
+    let raw = handle.window_handle().map(|h| h.as_raw());
+    match raw { Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get() as *mut core::ffi::c_void), _ => None }
+}
+
+/// The monitor minus the taskbar, wherever the taskbar is.
+#[cfg(windows)]
+fn work_area(w: &slint::Window) -> Option<snap::Rect> {
+    use windows_sys::Win32::Graphics::Gdi::*;
+    let hwnd = native(w)?;
+    // SAFETY: MONITORINFO is plain data and the handle is a live window
+    unsafe {
+        let mut info: MONITORINFO = std::mem::zeroed();
+        info.cbSize = std::mem::size_of::<MONITORINFO>() as u32;
+        if GetMonitorInfoW(MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST), &mut info) == 0 { return None; }
+        let r = info.rcWork;
+        Some(snap::Rect { x: r.left, y: r.top, w: r.right - r.left, h: r.bottom - r.top })
+    }
+}
+#[cfg(not(windows))]
+fn work_area(_: &slint::Window) -> Option<snap::Rect> { None }
+
+/// Window height from the absolute cursor position, so stale mouse events cannot feed back.
+#[cfg(windows)]
+fn cursor_height(w: &slint::Window, grip: &mut Option<i32>) -> Option<u32> {
+    use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
+    let mut p = POINT { x: 0, y: 0 };
+    // SAFETY: p is a valid output location
+    if unsafe { GetCursorPos(&mut p) } == 0 { return None; }
+    let offset = *grip.get_or_insert(w.position().y + w.size().height as i32 - p.y);
+    Some((p.y + offset - w.position().y).max((180.0 * w.scale_factor()) as i32) as u32)
 }
 
 /// Makes a window owned by the player, so Windows gives them a single taskbar entry.
@@ -28,12 +65,7 @@ fn drag(windows: [&slint::Window; 3], dragged: usize, dx: f32, dy: f32, detach: 
 fn share_taskbar(owner: &slint::Window, child: &slint::Window) {
     use raw_window_handle::{HasWindowHandle, RawWindowHandle};
     use windows_sys::Win32::UI::WindowsAndMessaging::*;
-    let hwnd = |w: &slint::Window| {
-        let handle = w.window_handle();
-        let raw = handle.window_handle().map(|h| h.as_raw());
-        match raw { Ok(RawWindowHandle::Win32(h)) => Some(h.hwnd.get() as *mut core::ffi::c_void), _ => None }
-    };
-    let (Some(o), Some(c)) = (hwnd(owner), hwnd(child)) else { return };
+    let (Some(o), Some(c)) = (native(owner), native(child)) else { return };
     // SAFETY: both handles belong to live windows on this (the UI) thread
     unsafe {
         // winit sets WS_EX_APPWINDOW, which forces a taskbar button even on owned windows
@@ -52,22 +84,54 @@ fn main() -> Result<(), slint::PlatformError> {
     let pl = Playlist::new()?;
     let equalizer = Equalizer::new()?;
     let settings = std::sync::Arc::new(eq::Settings::default());
-    let gains = Rc::new(VecModel::from(vec![0.0f32; 10]));
+    let gains = Rc::new(VecModel::from(vec![0.0f32; 11]));
     equalizer.set_gains(ModelRc::from(gains.clone()));
     let apply = {
         let (e, gains, settings) = (equalizer.as_weak(), gains.clone(), settings.clone());
         Rc::new(move || {
             let Some(e) = e.upgrade() else { return };
-            let mut g = [0.0; 10];
-            for (i, v) in gains.iter().enumerate().take(10) { g[i] = v; }
+            let mut g = [0.0; 11];
+            for (i, v) in gains.iter().enumerate().take(11) { g[i] = v; }
             settings.set(e.get_enabled(), g);
         })
     };
     apply();
     equalizer.on_toggled({ let apply = apply.clone(); move || apply() });
     equalizer.on_band({ let (apply, gains) = (apply.clone(), gains.clone()); move |i, v| { gains.set_row_data(i as usize, v); apply(); } });
-    equalizer.on_preset({ let (apply, gains) = (apply.clone(), gains.clone()); move |p| {
-        if let Some(preset) = eq::PRESETS.get(p as usize) { gains.set_vec(preset.to_vec()); apply(); }
+    let store = Rc::new(RefCell::new(presets::Presets::load(presets::Presets::default_path())));
+    let names = {
+        let (e, store) = (equalizer.as_weak(), store.clone());
+        Rc::new(move || {
+            let Some(e) = e.upgrade() else { return };
+            let s = store.borrow();
+            let model = |v: Vec<String>| ModelRc::new(VecModel::from(v.into_iter().map(slint::SharedString::from).collect::<Vec<_>>()));
+            e.set_names(model(s.names()));
+            e.set_user_names(model(s.user.iter().map(|u| u.0.clone()).collect()));
+            e.set_marks(ModelRc::new(VecModel::from(vec![false; s.user.len()])));
+            e.set_error("".into());
+        })
+    };
+    names();
+    equalizer.on_load({ let (apply, gains, store) = (apply.clone(), gains.clone(), store.clone()); move |i| {
+        if let Some(v) = store.borrow().get(i as usize) { gains.set_vec(v.to_vec()); apply(); }
+    } });
+    equalizer.on_save({ let (e, gains, store, names) = (equalizer.as_weak(), gains.clone(), store.clone(), names.clone()); move |name| {
+        let Some(e) = e.upgrade() else { return };
+        let mut v = [0.0; 11];
+        for (i, g) in gains.iter().enumerate().take(11) { v[i] = g; }
+        let result = store.borrow_mut().save(&name, v);
+        match result { Ok(()) => { names(); e.set_panel(0); } Err(err) => e.set_error(err.into()) }
+    } });
+    equalizer.on_open_delete({ let names = names.clone(); move || names() });
+    equalizer.on_mark({ let e = equalizer.as_weak(); move |i| if let Some(e) = e.upgrade() {
+        let marks = e.get_marks();
+        if let Some(v) = marks.row_data(i as usize) { marks.set_row_data(i as usize, !v); }
+    } });
+    equalizer.on_delete({ let (e, store, names) = (equalizer.as_weak(), store.clone(), names.clone()); move || {
+        let Some(e) = e.upgrade() else { return };
+        let marks: Vec<bool> = e.get_marks().iter().collect();
+        let result = store.borrow_mut().delete(&marks);
+        match result { Ok(()) => { names(); e.set_panel(0); } Err(err) => e.set_error(err.into()) }
     } });
     equalizer.on_hide_me({ let w = equalizer.as_weak(); move || if let Some(w) = w.upgrade() { let _ = w.hide(); } });
     let (tx, status) = audio::start(settings.clone());
@@ -123,9 +187,9 @@ fn main() -> Result<(), slint::PlatformError> {
     macro_rules! wire_drag {
         ($window:ident, $index:expr) => {{
             let (m, e, p) = (main.as_weak(), equalizer.as_weak(), pl.as_weak());
-            $window.on_drag(move |x, y, detach| {
+            $window.on_drag(move |x, y| {
                 let (Some(m), Some(e), Some(p)) = (m.upgrade(), e.upgrade(), p.upgrade()) else { return };
-                drag([m.window(), e.window(), p.window()], $index, x, y, detach);
+                drag([m.window(), e.window(), p.window()], $index, x, y, $index != 0, work_area([m.window(), e.window(), p.window()][$index]));
             });
         }};
     }
@@ -133,10 +197,22 @@ fn main() -> Result<(), slint::PlatformError> {
     wire_drag!(equalizer, 1);
     wire_drag!(pl, 2);
     pl.on_hide_me({ let w = pl.as_weak(); move || if let Some(w) = w.upgrade() { let _ = w.hide(); } });
+    let grip = Rc::new(std::cell::Cell::new(None::<i32>));
+    pl.on_resize_end({ let grip = grip.clone(); move || grip.set(None) });
     pl.on_resize({ let w = pl.as_weak(); move |dy| if let Some(w) = w.upgrade() {
         let win = w.window();
-        let size = win.size().to_logical(win.scale_factor());
-        win.set_size(slint::LogicalSize::new(360.0, (size.height + dy).max(160.0)));
+        #[cfg(windows)]
+        {
+            let mut g = grip.get();
+            if let Some(h) = cursor_height(win, &mut g) { win.set_size(slint::PhysicalSize::new(win.size().width, h)); }
+            grip.set(g);
+            let _ = dy;
+        }
+        #[cfg(not(windows))]
+        {
+            let size = win.size().to_logical(win.scale_factor());
+            win.set_size(slint::LogicalSize::new(480.0, (size.height + dy).max(180.0)));
+        }
     }});
     pl.on_play({ let (play, w) = (play.clone(), main.as_weak()); move |i| { if let Some(m) = w.upgrade() { m.set_message("".into()); } play(i as usize) } });
     pl.on_edit({
@@ -179,7 +255,8 @@ fn main() -> Result<(), slint::PlatformError> {
             copy
         };
         let fmt = |t: f32| format!("{}:{:02}", t as u32 / 60, t as u32 % 60);
-        m.set_time(format!("{} / {}", fmt(st.position), fmt(st.duration)).into());
+        m.set_time(fmt(st.position).into());
+        m.set_total(fmt(st.duration).into());
         m.set_duration(st.duration.max(1.0));
         if !m.get_seeking() { m.set_position(st.position); }
         m.set_state(st.state.into());
