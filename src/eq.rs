@@ -4,7 +4,7 @@ use std::{f64::consts::PI, sync::{Arc, Mutex, atomic::{AtomicU32, Ordering}}, ti
 
 pub const FREQS: [f64; 10] = [31.0, 62.0, 125.0, 250.0, 500.0, 1000.0, 2000.0, 4000.0, 8000.0, 16000.0];
 #[derive(Default)]
-pub struct Settings { pub tap: crate::spectrum::Tap, version: AtomicU32, values: Mutex<(bool, [f32; 11])> }
+pub struct Settings { pub duck: std::sync::atomic::AtomicBool, pub tap: crate::spectrum::Tap, version: AtomicU32, values: Mutex<(bool, [f32; 11])> }
 impl Settings {
     pub fn set(&self, enabled: bool, gains: [f32; 11]) {
         *self.values.lock().unwrap() = (enabled, gains);
@@ -14,11 +14,11 @@ impl Settings {
 
 pub struct Equalized<S> {
     input: S, settings: Arc<Settings>, seen: u32, format: (ChannelCount, SampleRate), channel: usize,
-    batch: Vec<f32>, preamp: f64, limit: f64, on: bool, bands: Vec<[f64; 5]>, state: Vec<[f64; 2]>,
+    fade: f32, batch: Vec<f32>, preamp: f64, limit: f64, on: bool, bands: Vec<[f64; 5]>, state: Vec<[f64; 2]>,
 }
 impl<S: Source> Equalized<S> {
     pub fn new(input: S, settings: Arc<Settings>) -> Self {
-        let mut s = Self { input, settings, seen: 0, format: (0, 0), channel: 0, batch: vec![], preamp: 1.0, limit: 1.0, on: false, bands: vec![], state: vec![] };
+        let mut s = Self { input, settings, seen: 0, format: (0, 0), channel: 0, fade: 1.0, batch: vec![], preamp: 1.0, limit: 1.0, on: false, bands: vec![], state: vec![] };
         s.update();
         s
     }
@@ -46,7 +46,13 @@ impl<S: Source> Equalized<S> {
 impl<S: Source> Iterator for Equalized<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        if self.channel == 0 { self.update(); }
+        if self.channel == 0 {
+            self.update();
+            // 25 ms ramp towards silence or full level
+            let step = 40.0 / self.format.1.max(1) as f32;
+            let target = if self.settings.duck.load(Ordering::Relaxed) { 0.0 } else { 1.0 };
+            self.fade += (target - self.fade).clamp(-step, step);
+        }
         let mut x = self.input.next()? as f64 * self.preamp;
         for (i, c) in self.bands.iter().enumerate() {
             let z = &mut self.state[self.channel * 10 + i];
@@ -66,7 +72,7 @@ impl<S: Source> Iterator for Equalized<S> {
             if x.abs() * self.limit > 1.0 { self.limit = 1.0 / x.abs(); }
             x *= self.limit;
         }
-        Some(x as f32)
+        Some(x as f32 * self.fade)
     }
 }
 impl<S: Source> Source for Equalized<S> {
@@ -77,6 +83,7 @@ impl<S: Source> Source for Equalized<S> {
     fn try_seek(&mut self, t: Duration) -> Result<(), SeekError> {
         self.input.try_seek(t)?;
         self.state.fill([0.0; 2]);
+        self.fade = 0.0;
         Ok(())
     }
 }
@@ -92,6 +99,14 @@ mod tests {
         g[5] = gain;
         s.set(on, g);
         Equalized::new(rodio::buffer::SamplesBuffer::new(1, 44100, tone), s).skip(22050).fold(0.0, |m, v| m.max(v.abs()))
+    }
+    #[test]
+    fn seeking_fades_in_from_silence() {
+        let s = Arc::new(Settings::default());
+        let mut e = Equalized::new(rodio::buffer::SamplesBuffer::new(1, 44100, vec![0.5f32; 44100]), s);
+        e.try_seek(Duration::from_millis(500)).unwrap();
+        assert!(e.next().unwrap() < 0.01);
+        assert_eq!(e.nth(2000), Some(0.5));
     }
     #[test]
     fn changes_audio_only_when_enabled() {

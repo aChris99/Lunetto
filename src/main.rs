@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
 mod eq;
+mod assoc;
 mod state;
 mod spectrum;
 mod presets;
@@ -122,6 +123,25 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     let pl = Playlist::new()?;
     let equalizer = Equalizer::new()?;
     let dialog = PresetDialog::new()?;
+    let config = Config::new()?;
+    let checks = Rc::new(VecModel::from(vec![false; assoc::FORMATS.len()]));
+    config.set_formats(ModelRc::new(VecModel::from(assoc::FORMATS.map(slint::SharedString::from).to_vec())));
+    config.set_checked(ModelRc::from(checks.clone()));
+    config.set_version(env!("CARGO_PKG_VERSION").into());
+    config.on_toggle({ let checks = checks.clone(); move |i| if let Some(v) = checks.row_data(i as usize) { checks.set_row_data(i as usize, !v); } });
+    config.on_apply({ let (c, checks) = (config.as_weak(), checks.clone()); move || {
+        let wanted: Vec<bool> = checks.iter().collect();
+        let text = assoc::apply(&wanted).map_or_else(|e| e, |_| "Saved. To make Lunetto the default, choose it in Windows.".into());
+        if let Some(c) = c.upgrade() { c.set_status(text.into()); }
+    } });
+    config.on_open_defaults(|| assoc::open("ms-settings:defaultapps"));
+    config.on_open_repo(|| assoc::open("https://github.com/aChris99/Lunetto"));
+    config.on_hide_me({ let c = config.as_weak(); move || if let Some(c) = c.upgrade() { let _ = c.hide(); } });
+    config.on_drag({ let c = config.as_weak(); move |x, y| if let Some(c) = c.upgrade() {
+        let (w, s) = (c.window(), c.window().scale_factor());
+        let p = w.position();
+        w.set_position(slint::PhysicalPosition::new(p.x + (x * s) as i32, p.y + (y * s) as i32));
+    } });
     let settings = std::sync::Arc::new(eq::Settings::default());
     let gains = Rc::new(VecModel::from(vec![0.0f32; 11]));
     equalizer.set_gains(ModelRc::from(gains.clone()));
@@ -252,6 +272,7 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         let weak_main = main.as_weak();
         let (list, tx, play, pl) = (list.clone(), tx.clone(), play.clone(), pl.as_weak());
         let weak_eq = equalizer.as_weak();
+        let (weak_config, checks) = (config.as_weak(), checks.clone());
         move |c| {
             let cur = list.borrow().current;
             if let (true, Some(m)) = (c < 5, weak_main.upgrade()) { m.set_message("".into()); }
@@ -272,6 +293,10 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
                 },
                 7 => if let Some(e) = weak_eq.upgrade() {
                     let _ = if e.window().is_visible() { e.hide() } else { e.show() };
+                },
+                8 => if let Some(c) = weak_config.upgrade() {
+                    checks.set_vec(assoc::FORMATS.map(assoc::is_registered).to_vec());
+                    let _ = c.show();
                 },
                 _ => { let _ = slint::quit_event_loop(); }
             }
@@ -329,6 +354,15 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     });
 
     let drop_list = list.clone();
+    let tracks_file = state_path().with_file_name("playlist.txt");
+    let opened: Vec<PathBuf> = std::env::args_os().skip(1).map(PathBuf::from).filter(|p| p.is_file()).collect();
+    let tracks = if opened.is_empty() {
+        std::fs::read_to_string(&tracks_file).unwrap_or_default().lines().map(PathBuf::from).collect()
+    } else { opened.clone() };
+    list.borrow_mut().edit(0, None, tracks.clone());
+    refresh();
+    if !opened.is_empty() { play(0); }
+    let mut stored = if opened.is_empty() { tracks } else { vec![] };
     let timer_refresh = refresh.clone();
     let menu_list = list.clone();
     let (main_list, main_play) = (list.clone(), play.clone());
@@ -373,7 +407,19 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         m.set_state(st.state.into());
         if let Some(e) = weak_eq_open.upgrade() { m.set_eq_open(e.window().is_visible()); }
         if let Some(p) = weak_first.upgrade() { m.set_pl_open(p.window().is_visible()); }
+        if let Some(p) = weak_first.upgrade() {
+            let (want, size) = (m.window().size().width, p.window().size());
+            if p.window().is_visible() && size.width != want { p.window().set_size(slint::PhysicalSize::new(want, size.height)); }
+        }
         if stale.swap(false, Relaxed) { timer_refresh(); }
+        if list.borrow().tracks != stored {
+            let now = list.borrow().tracks.clone();
+            let text: String = now.iter().map(|p| format!("{}\n", p.display())).collect();
+            let tmp = tracks_file.with_extension("tmp");
+            let written = std::fs::create_dir_all(tracks_file.parent().unwrap_or(&tracks_file))
+                .and_then(|_| std::fs::write(&tmp, text)).and_then(|_| std::fs::rename(&tmp, &tracks_file));
+            if written.is_ok() { stored = now; }
+        }
         if let (Some(e), Some(p), false) = (weak_state_eq.upgrade(), weak_state_pl.upgrade(), m.window().is_minimized()) {
             for (i, (w, key)) in [(m.window(), "main"), (e.window(), "eq"), (p.window(), "pl")].into_iter().enumerate() {
                 if !w.is_visible() { placed[i] = false; continue; }
@@ -482,6 +528,6 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         if let Some(dir) = path.parent() { let _ = std::process::Command::new("xdg-open").arg(dir).spawn(); }
     });
     // These live as long as the process
-    std::mem::forget((timer, analyzer, equalizer, pl, dialog));
+    std::mem::forget((timer, analyzer, equalizer, pl, dialog, config));
     Ok(())
 }

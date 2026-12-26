@@ -33,6 +33,11 @@ pub fn start(eq: Arc<crate::eq::Settings>) -> (mpsc::Sender<Cmd>, Arc<Mutex<Stat
         };
         loop {
             let cmd = rx.recv_timeout(Duration::from_millis(100));
+            let seeking = matches!(cmd, Ok(Cmd::Seek(_)));
+            if seeking {
+                eq.duck.store(true, std::sync::atomic::Ordering::Relaxed);
+                std::thread::sleep(Duration::from_millis(45));
+            }
             let mut st = shared.lock().unwrap();
             // Checked first: the match below moves the path out of `cmd`
             let play = matches!(cmd, Ok(Cmd::Play))
@@ -49,6 +54,7 @@ pub fn start(eq: Arc<crate::eq::Settings>) -> (mpsc::Sender<Cmd>, Arc<Mutex<Stat
                 Err(mpsc::RecvTimeoutError::Disconnected) => break,
                 Err(_) => {}
             }
+            if seeking { eq.duck.store(false, std::sync::atomic::Ordering::Relaxed); }
             // Load is always followed by Play
             if play {
                 if let Some(s) = &sink { s.play() }
