@@ -77,3 +77,31 @@ mod tests {
         for _ in 0..50 { let i = l.next(true, true).unwrap(); assert_ne!(Some(i), l.current); l.current = Some(i); }
     }
 }
+
+impl List {
+    /// Drag reordering; the playing track stays the playing track.
+    pub fn move_track(&mut self, from: usize, to: usize) {
+        if from >= self.tracks.len() || to >= self.tracks.len() || from == to { return; }
+        let track = self.tracks.remove(from);
+        self.tracks.insert(to, track);
+        self.current = self.current.map(|c| {
+            if c == from { return to; }
+            let c = if c > from { c - 1 } else { c };
+            if c >= to { c + 1 } else { c }
+        });
+        self.history.clear();
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::*;
+    #[test]
+    fn current_follows_reordering() {
+        let mut l = List { tracks: ["a", "b", "c", "d"].map(PathBuf::from).to_vec(), current: Some(1), ..Default::default() };
+        for (from, to) in [(1, 3), (0, 3), (3, 0), (2, 1)] {
+            l.move_track(from, to);
+            assert_eq!(l.tracks[l.current.unwrap()], PathBuf::from("b"));
+        }
+    }
+}

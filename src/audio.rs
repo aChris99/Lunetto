@@ -68,3 +68,11 @@ pub fn start(eq: Arc<crate::eq::Settings>) -> (mpsc::Sender<Cmd>, Arc<Mutex<Stat
     });
     (tx, status)
 }
+
+/// Length of a file in seconds, read from its headers.
+pub fn duration(path: &std::path::Path) -> Option<f32> {
+    let file = File::open(path).ok()?;
+    let len = file.metadata().ok()?.len();
+    let source = Decoder::builder().with_data(BufReader::new(file)).with_byte_len(len).with_seekable(true).build().ok()?;
+    source.total_duration().map(|d| d.as_secs_f32())
+}

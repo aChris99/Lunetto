@@ -7,7 +7,7 @@ build = "build.rs"
 
 [dependencies]
 slint = { version = "1.8", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "unstable-winit-030", "raw-window-handle-06"] }
-rodio = { version = "0.21", default-features = false, features = ["playback","symphonia-mp3","symphonia-flac","symphonia-wav","symphonia-vorbis","symphonia-aac","symphonia-isomp4"] }
+rodio = { version = "0.21", default-features = false, features = ["playback","symphonia-mp3","symphonia-flac","wav","vorbis","symphonia-aac","symphonia-isomp4"] }
 rfd = "0.15"
 
 [target.'cfg(windows)'.dependencies]

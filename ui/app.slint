@@ -155,21 +155,83 @@ export component Playlist inherits Window {
     title: "Lunetto Playlist"; no-frame: true; background: #17131f;
     min-width: 480px; max-width: 480px; min-height: 180px; preferred-height: 300px;
     in property <[string]> tracks;
+    in property <[string]> times;
     in property <int> current: -1;
     in-out property <int> selected: -1;
+    property <length> scroll;
+    property <int> from: -1;
+    property <int> to: -1;
+    property <length> mx;
+    property <length> my;
     callback play(int);
     callback edit(int);
+    callback move(int, int);
+    callback reveal(int);
     callback drag(length, length);
     callback resize(length);
     callback resize-end;
+    callback hide-me;
     VerticalLayout {
         Bar { text: "Playlist"; moved(x, y) => { root.drag(x, y); } close => { root.hide-me(); } }
-        ListView {
+        view := Rectangle {
+            vertical-stretch: 1; min-height: 0; clip: true;
+            property <length> overflow: max(0px, root.tracks.length * 22px - self.height);
+            property <length> pos: clamp(root.scroll, 0px, self.overflow);
+            function scroll-by(d: length) { root.scroll = clamp(self.pos + d, 0px, self.overflow); }
+            TouchArea { scroll-event(e) => { view.scroll-by(-e.delta-y); accept } }
             for name[i] in root.tracks: Rectangle {
-                height: 22px;
+                y: i * 22px - view.pos; height: 22px; width: view.width - 12px; x: 0;
                 background: i == root.selected ? #3d3058 : transparent;
-                Text { x: 8px; width: parent.width - 16px; overflow: elide; text: (i + 1) + ". " + name; color: i == root.current ? #ffd45c : #ddd; }
-                TouchArea { clicked => { root.selected = i; } double-clicked => { root.play(i); } }
+                Text { x: 8px; width: parent.width - 70px; overflow: elide; text: (i + 1) + ". " + name; color: i == root.current ? #ffd45c : #ddd; }
+                Text { x: parent.width - 58px; width: 54px; horizontal-alignment: right; text: root.times[i]; color: i == root.current ? #ffd45c : #b79cff; }
+                Rectangle { height: 2px; y: root.to > root.from ? 20px : 0; visible: i == root.to && root.to != root.from; background: #ffd45c; }
+                row := TouchArea {
+                    scroll-event(e) => { view.scroll-by(-e.delta-y); accept }
+                    clicked => { root.selected = i; }
+                    double-clicked => { root.play(i); }
+                    pointer-event(e) => {
+                        if e.kind == PointerEventKind.down && e.button == PointerEventButton.right {
+                            root.selected = i;
+                            root.mx = min(self.mouse-x, view.width - 160px);
+                            root.my = max(0px, min(i * 22px - view.pos + self.mouse-y, view.height - 80px));
+                            menu.show();
+                        }
+                        if e.kind == PointerEventKind.up && e.button == PointerEventButton.left && root.from >= 0 {
+                            root.move(root.from, root.to);
+                            root.from = -1; root.to = -1;
+                        }
+                    }
+                    moved => {
+                        if root.from >= 0 || abs(self.mouse-y - self.pressed-y) > 5px {
+                            root.from = i;
+                            root.to = clamp(floor((i * 22px + self.mouse-y) / 22px), 0, root.tracks.length - 1);
+                            if i * 22px - view.pos + self.mouse-y < 0 { view.scroll-by(-6px); }
+                            if i * 22px - view.pos + self.mouse-y > view.height { view.scroll-by(6px); }
+                        }
+                    }
+                }
+            }
+            // Scrollbar: always shows its track, with a thumb sized to the visible share
+            Rectangle {
+                x: parent.width - 10px; width: 8px; background: #0d0a12; border-radius: 4px;
+                property <length> thumb: view.overflow == 0px ? self.height : max(20px, self.height * (view.height / (root.tracks.length * 22px)));
+                Rectangle { y: view.overflow == 0px ? 0px : (parent.height - parent.thumb) * (view.pos / view.overflow); height: parent.thumb; border-radius: 4px; background: #7c4dcc; }
+                bar := TouchArea {
+                    function jump() { root.scroll = clamp((self.mouse-y - parent.thumb / 2) / max(1px, self.height - parent.thumb), 0, 1) * view.overflow; }
+                    moved => { self.jump(); }
+                    pointer-event(e) => { if e.kind == PointerEventKind.down { self.jump(); } }
+                }
+            }
+            menu := PopupWindow {
+                x: root.mx; y: root.my; width: 160px; height: 80px;
+                Rectangle {
+                    background: #2a2240; border-width: 1px; border-color: #7c4dcc;
+                    VerticalLayout {
+                        Btn { text: "Play"; clicked => { root.play(root.selected); } }
+                        Btn { text: "Remove from Playlist"; clicked => { root.edit(1); } }
+                        Btn { text: "Show File Location"; clicked => { root.reveal(root.selected); } }
+                    }
+                }
             }
         }
         HorizontalLayout {
@@ -182,11 +244,13 @@ export component Playlist inherits Window {
         }
         Rectangle {
             height: 8px; background: #4b2e83;
-            TouchArea { mouse-cursor: ns-resize; moved => { root.resize(self.mouse-y - self.pressed-y); }
-                pointer-event(e) => { if e.kind == PointerEventKind.up { root.resize-end(); } } }
+            TouchArea {
+                mouse-cursor: ns-resize;
+                moved => { root.resize(self.mouse-y - self.pressed-y); }
+                pointer-event(e) => { if e.kind == PointerEventKind.up { root.resize-end(); } }
+            }
         }
     }
-    callback hide-me;
 }
 
 component VSlider inherits Rectangle {
@@ -210,6 +274,7 @@ export component Equalizer inherits Window {
     title: "Lunetto Equalizer"; no-frame: true; width: 480px; height: 180px; background: #17131f;
     in property <[float]> gains;
     in-out property <bool> enabled: true;
+    in property <string> preset;
     callback band(int, float);
     callback toggled;
     callback open(int);
@@ -221,7 +286,7 @@ export component Equalizer inherits Window {
         HorizontalLayout {
             padding: 4px; spacing: 8px;
             Btn { text: root.enabled ? "On" : "Off"; width: 44px; clicked => { root.enabled = !root.enabled; root.toggled(); } }
-            Rectangle { }
+            Text { text: root.preset; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; horizontal-stretch: 1; }
             Rectangle {
                 width: 80px; height: 26px; background: #2a2240; border-radius: 4px;
                 property <length> mx;

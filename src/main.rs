@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
 mod eq;
+mod state;
 mod spectrum;
 mod presets;
 mod snap;
@@ -8,8 +9,11 @@ mod playlist;
 use audio::Cmd;
 use slint::winit_030::{winit::event::WindowEvent, EventResult, WinitWindowAccessor};
 use slint::{ComponentHandle, Model, ModelRc, VecModel};
-use std::{cell::RefCell, rc::Rc};
+use std::{cell::RefCell, rc::Rc, collections::HashMap, path::PathBuf};
+use std::sync::{Arc, Mutex, atomic::{AtomicBool, Ordering::Relaxed}};
 slint::include_modules!();
+
+fn state_path() -> PathBuf { presets::Presets::default_path().with_file_name("state.txt") }
 
 /// Drags one window, carrying and snapping whatever the snapping rules say.
 fn drag(windows: [&slint::Window; 3], dragged: usize, dx: f32, dy: f32, detach: bool, area: Option<snap::Rect>) {
@@ -95,6 +99,8 @@ fn main() -> Result<(), slint::PlatformError> {
         attributes
     }).select()?;
     let main = Main::new()?;
+    let saved = state::State::load(&state_path());
+    if let (Some(x), Some(y)) = (saved.get("main_x"), saved.get("main_y")) { main.window().set_position(slint::PhysicalPosition::new(x, y)); }
     main.show()?;
     let starter = Rc::new(slint::Timer::default());
     let (handle, weak) = (starter.clone(), main.as_weak());
@@ -145,15 +151,17 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         })
     };
     names();
-    dialog.on_load({ let (apply, gains, store, d) = (apply.clone(), gains.clone(), store.clone(), dialog.as_weak()); move |i| {
+    dialog.on_load({ let eq_name = equalizer.as_weak(); let (apply, gains, store, d) = (apply.clone(), gains.clone(), store.clone(), dialog.as_weak()); move |i| {
         if let Some(v) = store.borrow().get(i as usize) { gains.set_vec(v.to_vec()); apply(); }
+        if let (Some(e), Some(name)) = (eq_name.upgrade(), store.borrow().names().get(i as usize)) { e.set_preset(name.as_str().into()); }
         if let Some(d) = d.upgrade() { let _ = d.hide(); }
     } });
-    dialog.on_save({ let (e, gains, store, names) = (dialog.as_weak(), gains.clone(), store.clone(), names.clone()); move |name| {
+    dialog.on_save({ let eq_name = equalizer.as_weak(); let (e, gains, store, names) = (dialog.as_weak(), gains.clone(), store.clone(), names.clone()); move |name| {
         let Some(e) = e.upgrade() else { return };
         let mut v = [0.0; 11];
         for (i, g) in gains.iter().enumerate().take(11) { v[i] = g; }
         let result = store.borrow_mut().save(&name, v);
+        if result.is_ok() { if let Some(q) = eq_name.upgrade() { q.set_preset(name.trim().into()); } }
         match result { Ok(()) => { names(); { let _ = e.hide(); }; } Err(err) => e.set_error(err.into()) }
     } });
     dialog.on_mark({ let e = dialog.as_weak(); move |i| if let Some(e) = e.upgrade() {
@@ -180,14 +188,49 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     } });
     equalizer.on_hide_me({ let w = equalizer.as_weak(); move || if let Some(w) = w.upgrade() { let _ = w.hide(); } });
     let (tx, status) = audio::start(settings.clone());
+    let file = state_path();
+    let mut saved = state::State::load(&file);
+    let place = |w: &slint::Window, key: &str, saved: &state::State| {
+        if let (Some(x), Some(y)) = (saved.get(&format!("{key}_x")), saved.get(&format!("{key}_y"))) { w.set_position(slint::PhysicalPosition::new(x, y)); }
+    };
+    place(equalizer.window(), "eq", &saved);
+    place(pl.window(), "pl", &saved);
+    if let Some(h) = saved.get::<f32>("pl_h") { pl.window().set_size(slint::LogicalSize::new(480.0, h.max(180.0))); }
+    let volume = saved.get::<f32>("volume").unwrap_or(0.8).clamp(0.0, 1.0);
+    let muted = saved.get("muted").unwrap_or(false);
+    main.set_volume(volume);
+    main.set_muted(muted);
+    let _ = tx.send(Cmd::Volume(if muted { 0.0 } else { volume }));
+    let values: Vec<f32> = saved.get::<String>("eq_values").unwrap_or_default().split(' ').filter_map(|v| v.parse().ok()).collect();
+    if values.len() == 11 { gains.set_vec(values); }
+    equalizer.set_enabled(saved.get("eq_on").unwrap_or(true));
+    equalizer.set_preset(saved.get::<String>("preset").unwrap_or_default().into());
+    apply();
+    if saved.get("eq_open").unwrap_or(false) { let _ = equalizer.show(); }
+    let want_pl = saved.get("pl_open").unwrap_or(true);
     let list = Rc::new(RefCell::new(playlist::List::default()));
 
+    let lengths = Arc::new(Mutex::new(HashMap::<PathBuf, String>::new()));
+    let stale = Arc::new(AtomicBool::new(false));
     let refresh = {
-        let (list, pl) = (list.clone(), pl.as_weak());
+        let (list, pl, lengths, stale) = (list.clone(), pl.as_weak(), lengths.clone(), stale.clone());
         move || {
             let (Some(pl), l) = (pl.upgrade(), list.borrow()) else { return };
             let names: Vec<slint::SharedString> = l.tracks.iter().map(|p| playlist::name(p).into()).collect();
             pl.set_tracks(ModelRc::new(VecModel::from(names)));
+            let mut known = lengths.lock().unwrap();
+            let mut missing = vec![];
+            let times: Vec<slint::SharedString> = l.tracks.iter().map(|p| known.entry(p.clone()).or_insert_with(|| { missing.push(p.clone()); String::new() }).as_str().into()).collect();
+            pl.set_times(ModelRc::new(VecModel::from(times)));
+            drop(known);
+            if !missing.is_empty() {
+                let (lengths, stale) = (lengths.clone(), stale.clone());
+                std::thread::spawn(move || for p in missing {
+                    let text = audio::duration(&p).map_or("--:--".into(), |t| format!("{}:{:02}", t as u32 / 60, t as u32 % 60));
+                    lengths.lock().unwrap().insert(p, text);
+                    stale.store(true, Relaxed);
+                });
+            }
             pl.set_current(l.current.map_or(-1, |i| i as i32));
         }
     };
@@ -286,8 +329,12 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     });
 
     let drop_list = list.clone();
+    let timer_refresh = refresh.clone();
+    let menu_list = list.clone();
     let (main_list, main_play) = (list.clone(), play.clone());
     let timer = slint::Timer::default();
+    let (weak_state_eq, weak_state_pl, state_gains) = (equalizer.as_weak(), pl.as_weak(), gains.clone());
+    let (mut written, mut placed) = (saved.clone(), [false; 3]);
     let weak = main.as_weak();
     let weak_first = pl.as_weak();
     let weak_eq_open = equalizer.as_weak();
@@ -299,7 +346,7 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         #[cfg(windows)]
         if let Some(h) = native(m.window()) { OWNER.store(h as isize, std::sync::atomic::Ordering::Relaxed); }
         // The playlist waits for the player's window, so it never gets its own taskbar button
-        if !shown && (!cfg!(windows) || OWNER.load(std::sync::atomic::Ordering::Relaxed) != 0) {
+        if want_pl && !shown && (!cfg!(windows) || OWNER.load(std::sync::atomic::Ordering::Relaxed) != 0) {
             if let Some(pl) = weak_first.upgrade() { shown = pl.show().is_ok(); }
         }
         // Checked on every tick: the native window appears late and may be recreated
@@ -326,6 +373,32 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         m.set_state(st.state.into());
         if let Some(e) = weak_eq_open.upgrade() { m.set_eq_open(e.window().is_visible()); }
         if let Some(p) = weak_first.upgrade() { m.set_pl_open(p.window().is_visible()); }
+        if stale.swap(false, Relaxed) { timer_refresh(); }
+        if let (Some(e), Some(p), false) = (weak_state_eq.upgrade(), weak_state_pl.upgrade(), m.window().is_minimized()) {
+            for (i, (w, key)) in [(m.window(), "main"), (e.window(), "eq"), (p.window(), "pl")].into_iter().enumerate() {
+                if !w.is_visible() { placed[i] = false; continue; }
+                let (at, size) = (w.position(), w.size());
+                if !placed[i] {
+                    // Just opened: never leave it somewhere unreachable
+                    let Some(area) = work_area(w) else { placed[i] = !cfg!(windows); continue };
+                    let (x, y) = snap::keep_on_screen(snap::Rect { x: at.x, y: at.y, w: size.width as i32, h: size.height as i32 }, area);
+                    if (x, y) != (at.x, at.y) { w.set_position(slint::PhysicalPosition::new(x, y)); }
+                    placed[i] = true;
+                    continue;
+                }
+                saved.set(&format!("{key}_x"), at.x);
+                saved.set(&format!("{key}_y"), at.y);
+                if key == "pl" { saved.set("pl_h", size.height as f32 / w.scale_factor()); }
+            }
+            saved.set("volume", m.get_volume());
+            saved.set("muted", m.get_muted());
+            saved.set("eq_open", e.window().is_visible());
+            if want_pl && !shown { saved.set("pl_open", true); } else { saved.set("pl_open", p.window().is_visible()); }
+            saved.set("eq_on", e.get_enabled());
+            saved.set("eq_values", state_gains.iter().map(|v| v.to_string()).collect::<Vec<_>>().join(" "));
+            saved.set("preset", e.get_preset());
+            if saved != written && saved.save(&file).is_ok() { written = saved.clone(); }
+        }
         if let Some(e) = &st.error {
             // Stays visible after auto-advance, until the next user action
             let l = list.borrow();
@@ -392,6 +465,21 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
             }
             EventResult::Propagate
         }
+    });
+    pl.on_move({ let (list, pl, refresh) = (menu_list.clone(), pl.as_weak(), refresh.clone()); move |from, to| {
+        list.borrow_mut().move_track(from as usize, to as usize);
+        if let Some(pl) = pl.upgrade() { pl.set_selected(to); }
+        refresh();
+    } });
+    pl.on_reveal(move |i| {
+        let Some(path) = menu_list.borrow().tracks.get(i as usize).cloned() else { return };
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            let _ = std::process::Command::new("explorer").raw_arg(format!("/select,\"{}\"", path.display())).spawn();
+        }
+        #[cfg(not(windows))]
+        if let Some(dir) = path.parent() { let _ = std::process::Command::new("xdg-open").arg(dir).spawn(); }
     });
     // These live as long as the process
     std::mem::forget((timer, analyzer, equalizer, pl, dialog));
