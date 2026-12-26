@@ -20,16 +20,15 @@ component Bar inherits Rectangle {
     callback minimize;
     in property <bool> configurable;
     callback configure;
-    if root.configurable: Rectangle {
-        x: parent.width - 84px; y: 1px; z: 1; width: 26px; height: 22px; background: gear.has-hover ? #3d3058 : #2a2240; border-radius: 4px;
-        Path { width: 12px; height: 12px; viewbox-width: 10; viewbox-height: 10; stroke: #ffd45c; stroke-width: 1.2px; fill: transparent;
-            commands: "M 5 0 V 2.5 M 5 7.5 V 10 M 0 5 H 2.5 M 7.5 5 H 10 M 1.5 1.5 L 3 3 M 7 7 L 8.5 8.5 M 8.5 1.5 L 7 3 M 3 7 L 1.5 8.5 M 5 2.5 A 2.5 2.5 0 1 0 5.1 2.5"; }
-        gear := TouchArea { clicked => { root.configure(); } }
+    if root.configurable: TouchArea {
+        x: 0; width: 28px; z: 1; mouse-cursor: pointer;
+        clicked => { root.configure(); }
+        Text { text: "☾"; font-size: 17px; color: parent.has-hover ? white : #ffd45c; }
     }
     if root.minimizable: Btn { x: parent.width - 56px; y: 1px; z: 1; width: 26px; height: 22px; text: "–"; clicked => { root.minimize(); } }
     height: 24px; background: #4b2e83;
     t := TouchArea { moved => { root.moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
-    Text { x: 8px; text: root.text; color: #ffd45c; font-weight: 700; }
+    Text { x: root.configurable ? 30px : 8px; text: root.text; color: #ffd45c; font-weight: 700; }
     Btn { x: parent.width - 28px; y: 1px; width: 26px; height: 22px; text: "×"; clicked => { root.close(); } }
 }
 
@@ -95,7 +94,7 @@ export component Main inherits Window {
     callback minimize;
     init => { Palette.color-scheme = ColorScheme.dark; }
     VerticalLayout {
-        Bar { text: "☾ Lunetto"; configurable: true; configure => { root.command(8); } minimizable: true; minimize => { root.minimize(); } moved(x, y) => { root.drag(x, y); } close => { root.command(6); } }
+        Bar { text: "Lunetto"; configurable: true; configure => { root.command(8); } minimizable: true; minimize => { root.minimize(); } moved(x, y) => { root.drag(x, y); } close => { root.command(6); } }
         VerticalLayout {
             padding: 6px; spacing: 2px;
             Marquee { text: root.track; }
@@ -161,7 +160,8 @@ export component Main inherits Window {
 
 export component Playlist inherits Window {
     title: "Lunetto Playlist"; no-frame: true; background: #17131f;
-    width: 480px; min-height: 180px; preferred-height: 300px;
+    in property <length> tall: 300px;
+    width: 480px; height: root.tall;
     in property <[string]> tracks;
     in property <[string]> times;
     in property <int> current: -1;

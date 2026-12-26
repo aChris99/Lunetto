@@ -62,10 +62,8 @@ mod tests {
     }
 }
 
-/// Leaves a window alone if its title bar can still be grabbed, otherwise pulls it fully into `area`.
+/// Where a restored window goes: as saved, but entirely inside `area` (clear of the taskbar).
 pub fn keep_on_screen(w: Rect, area: Rect) -> (i32, i32) {
-    let reachable = w.x + w.w - area.x >= 60 && area.x + area.w - w.x >= 60 && w.y >= area.y && area.y + area.h - w.y >= 24;
-    if reachable { return (w.x, w.y); }
     (w.x.min(area.x + area.w - w.w).max(area.x), w.y.min(area.y + area.h - w.h).max(area.y))
 }
 
@@ -76,6 +74,7 @@ mod screen_tests {
     fn restores_lost_windows() {
         let area = Rect { x: 0, y: 0, w: 800, h: 600 };
         assert_eq!(keep_on_screen(Rect { x: 2000, y: -900, w: 100, h: 50 }, area), (700, 0));
-        assert_eq!(keep_on_screen(Rect { x: 740, y: 500, w: 100, h: 50 }, area), (740, 500));
+        assert_eq!(keep_on_screen(Rect { x: 740, y: 500, w: 100, h: 50 }, area), (700, 500));
+        assert_eq!(keep_on_screen(Rect { x: 700, y: 580, w: 100, h: 50 }, area), (700, 550));
     }
 }

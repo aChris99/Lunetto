@@ -215,7 +215,7 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     };
     place(equalizer.window(), "eq", &saved);
     place(pl.window(), "pl", &saved);
-    if let Some(h) = saved.get::<f32>("pl_h") { pl.window().set_size(slint::LogicalSize::new(480.0, h.max(180.0))); }
+    if let Some(h) = saved.get::<f32>("pl_h") { pl.set_tall(h.max(180.0)); }
     let volume = saved.get::<f32>("volume").unwrap_or(0.8).clamp(0.0, 1.0);
     let muted = saved.get("muted").unwrap_or(false);
     main.set_volume(volume);
@@ -321,19 +321,15 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     let grip = Rc::new(std::cell::Cell::new(None::<i32>));
     pl.on_resize_end({ let grip = grip.clone(); move || grip.set(None) });
     pl.on_resize({ let w = pl.as_weak(); move |dy| if let Some(w) = w.upgrade() {
-        let win = w.window();
         #[cfg(windows)]
         {
             let mut g = grip.get();
-            if let Some(h) = cursor_height(win, &mut g) { win.set_size(slint::PhysicalSize::new(win.size().width, h)); }
+            if let Some(h) = cursor_height(w.window(), &mut g) { w.set_tall(h as f32 / w.window().scale_factor()); }
             grip.set(g);
             let _ = dy;
         }
         #[cfg(not(windows))]
-        {
-            let size = win.size().to_logical(win.scale_factor());
-            win.set_size(slint::LogicalSize::new(480.0, (size.height + dy).max(180.0)));
-        }
+        w.set_tall((w.get_tall() + dy).max(180.0));
     }});
     pl.on_play({ let (play, w, list) = (play.clone(), main.as_weak(), list.clone()); move |i| { if let Some(m) = w.upgrade() { m.set_message("".into()); } list.borrow_mut().history.clear(); play(i as usize) } });
     pl.on_edit({
@@ -407,10 +403,6 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         m.set_state(st.state.into());
         if let Some(e) = weak_eq_open.upgrade() { m.set_eq_open(e.window().is_visible()); }
         if let Some(p) = weak_first.upgrade() { m.set_pl_open(p.window().is_visible()); }
-        if let Some(p) = weak_first.upgrade() {
-            let (want, size) = (m.window().size().width, p.window().size());
-            if p.window().is_visible() && size.width != want { p.window().set_size(slint::PhysicalSize::new(want, size.height)); }
-        }
         if stale.swap(false, Relaxed) { timer_refresh(); }
         if list.borrow().tracks != stored {
             let now = list.borrow().tracks.clone();
@@ -427,8 +419,13 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
                 if !placed[i] {
                     // Just opened: never leave it somewhere unreachable
                     let Some(area) = work_area(w) else { placed[i] = !cfg!(windows); continue };
-                    let (x, y) = snap::keep_on_screen(snap::Rect { x: at.x, y: at.y, w: size.width as i32, h: size.height as i32 }, area);
-                    if (x, y) != (at.x, at.y) { w.set_position(slint::PhysicalPosition::new(x, y)); }
+                    let tall = if key == "pl" { saved.get::<f32>("pl_h").unwrap_or(300.0) } else { 180.0 };
+                    let want = snap::Rect {
+                        x: saved.get(&format!("{key}_x")).unwrap_or(at.x), y: saved.get(&format!("{key}_y")).unwrap_or(at.y),
+                        w: size.width as i32, h: (size.height as i32).max((tall * w.scale_factor()).round() as i32),
+                    };
+                    let (x, y) = snap::keep_on_screen(want, area);
+                    w.set_position(slint::PhysicalPosition::new(x, y));
                     placed[i] = true;
                     continue;
                 }
