@@ -59,13 +59,13 @@ fn work_area(_: &slint::Window) -> Option<snap::Rect> { None }
 
 /// Window height from the absolute cursor position, so stale mouse events cannot feed back.
 #[cfg(windows)]
-fn cursor_height(w: &slint::Window, grip: &mut Option<i32>) -> Option<u32> {
+fn cursor_height(w: &slint::Window, grip: &mut Option<i32>, min: f32) -> Option<u32> {
     use windows_sys::Win32::{Foundation::POINT, UI::WindowsAndMessaging::GetCursorPos};
     let mut p = POINT { x: 0, y: 0 };
     // SAFETY: p is a valid output location
     if unsafe { GetCursorPos(&mut p) } == 0 { return None; }
     let offset = *grip.get_or_insert(w.position().y + w.size().height as i32 - p.y);
-    Some((p.y + offset - w.position().y).max((180.0 * w.scale_factor()) as i32) as u32)
+    Some((p.y + offset - w.position().y).max((min * w.scale_factor()) as i32) as u32)
 }
 
 /// Makes a window owned by the player, so Windows gives them a single taskbar entry.
@@ -135,16 +135,36 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     let current = Rc::new(RefCell::new(String::new()));
     let wear = {
         let (folder, w, c) = (folder.clone(), main.as_weak(), config.as_weak());
+        let (wear_eq, wear_pl) = (equalizer.as_weak(), pl.as_weak());
         Rc::new(move |name: &str| -> bool {
-            let (Some(m), Some(c)) = (w.upgrade(), c.upgrade()) else { return false };
-            if name.is_empty() { m.set_skinned(false); c.set_status("".into()); return true; }
+            let (Some(m), Some(c), Some(q), Some(p)) = (w.upgrade(), c.upgrade(), wear_eq.upgrade(), wear_pl.upgrade()) else { return false };
+            if name.is_empty() { m.set_skinned(false); q.set_skinned(false); p.set_skinned(false); p.set_min_tall(180.0); c.set_status("".into()); return true; }
             match skin::load(&folder.join(name)) {
                 Ok(s) => {
-                    m.set_skin_w(s.size[0] as f32);
-                    m.set_skin_h(s.size[1] as f32);
-                    m.set_skin_bg(s.background);
-                    m.set_elements(ModelRc::new(VecModel::from(s.elements)));
+                    let model = |v: Vec<SkinEl>| ModelRc::new(VecModel::from(v));
+                    m.set_skin_w(s.main.size[0] as f32);
+                    m.set_skin_h(s.main.size[1] as f32);
+                    m.set_skin_bg(s.main.background);
+                    m.set_elements(model(s.main.elements));
                     m.set_skinned(true);
+                    q.set_skinned(s.equalizer.is_some());
+                    if let Some(e) = s.equalizer {
+                        q.set_skin_w(e.size[0] as f32);
+                        q.set_skin_h(e.size[1] as f32);
+                        q.set_skin_bg(e.background);
+                        q.set_elements(model(e.elements));
+                    }
+                    p.set_skinned(s.playlist.is_some());
+                    p.set_min_tall(180.0);
+                    if let Some(l) = s.playlist {
+                        p.set_skin_w(l.size[0] as f32);
+                        p.set_skin_h(l.size[1] as f32);
+                        p.set_skin_bg(l.background);
+                        p.set_min_tall(l.min_height as f32);
+                        p.set_tall(p.get_tall().max(l.min_height as f32));
+                        if let Some(list) = l.elements.iter().find(|e| e.id == "list") { p.set_list(list.clone()); }
+                        p.set_elements(model(l.elements.into_iter().filter(|e| e.kind != 7).collect()));
+                    }
                     c.set_status(if s.warnings > 0 { format!("{} skin items could not be used", s.warnings).into() } else { "".into() });
                     true
                 }
@@ -351,11 +371,12 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
                 7 => if let Some(e) = weak_eq.upgrade() {
                     let _ = if e.window().is_visible() { e.hide() } else { e.show() };
                 },
-                8 => if let Some(c) = weak_config.upgrade() {
+                9 => if let Some(c) = weak_config.upgrade() {
                     checks.set_vec(assoc::FORMATS.map(assoc::is_registered).to_vec());
                     c.set_skins(skins_in());
                     let _ = c.show();
                 },
+                8 => { if let Some(m) = weak_main.upgrade() { m.invoke_menu(4.0, 22.0); } }
                 _ => { let _ = slint::quit_event_loop(); }
             }
         }
@@ -382,12 +403,12 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         #[cfg(windows)]
         {
             let mut g = grip.get();
-            if let Some(h) = cursor_height(w.window(), &mut g) { w.set_tall(h as f32 / w.window().scale_factor()); }
+            if let Some(h) = cursor_height(w.window(), &mut g, w.get_min_tall()) { w.set_tall(h as f32 / w.window().scale_factor()); }
             grip.set(g);
             let _ = dy;
         }
         #[cfg(not(windows))]
-        w.set_tall((w.get_tall() + dy).max(180.0));
+        w.set_tall((w.get_tall() + dy).max(w.get_min_tall()));
     }});
     pl.on_play({ let (play, w, list) = (play.clone(), main.as_weak(), list.clone()); move |i| { if let Some(m) = w.upgrade() { m.set_message("".into()); } list.borrow_mut().history.clear(); play(i as usize) } });
     pl.on_edit({
@@ -582,6 +603,78 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
         #[cfg(not(windows))]
         if let Some(dir) = path.parent() { let _ = std::process::Command::new("xdg-open").arg(dir).spawn(); }
     });
+    main.global::<Hit>().on_test(skin::hit);
+    equalizer.global::<Hit>().on_test(skin::hit);
+    pl.global::<Hit>().on_test(skin::hit);
+    let main_shown = Rc::new(std::cell::Cell::new(true));
+    // A new menu window each time: a reused one keeps stale pointer state and drops clicks
+    let show_menu = {
+        let (e, p, w, shown) = (equalizer.as_weak(), pl.as_weak(), main.as_weak(), main_shown.clone());
+        let slot = Rc::new(RefCell::new(None::<WindowMenu>));
+        Rc::new(move |spot: slint::PhysicalPosition| {
+            let (Some(eq), Some(list), Ok(menu)) = (e.upgrade(), p.upgrade(), WindowMenu::new()) else { return };
+            menu.set_checks(ModelRc::new(VecModel::from(vec![shown.get(), eq.window().is_visible(), list.window().is_visible()])));
+            // Some systems report "not focused" while the menu is still being created
+            let mut focused = false;
+            menu.window().on_winit_window_event(move |w, event| {
+                if let WindowEvent::Focused(now) = event {
+                    if focused && !now { let _ = w.hide(); }
+                    focused = *now;
+                }
+                EventResult::Propagate
+            });
+            menu.on_choose({ let (menu, w, e, p, shown) = (menu.as_weak(), w.clone(), e.clone(), p.clone(), shown.clone()); move |i| {
+                let (Some(menu), Some(m), Some(e), Some(p)) = (menu.upgrade(), w.upgrade(), e.upgrade(), p.upgrade()) else { return };
+                let _ = menu.hide();
+                match i {
+                    // Hidden rather than closed: the other windows belong to it. Never hide the last window.
+                    0 => if !shown.get() || e.window().is_visible() || p.window().is_visible() {
+                        shown.set(!shown.get());
+                        m.window().with_winit_window(|w| w.set_visible(shown.get()));
+                    },
+                    1 => m.invoke_command(7),
+                    2 => m.invoke_command(5),
+                    _ => m.invoke_command(9),
+                }
+            } });
+            menu.window().set_position(spot);
+            let _ = menu.show();
+            menu.window().set_position(spot); // some systems place new windows themselves
+            menu.window().with_winit_window(|w| w.focus_window());
+            *slot.borrow_mut() = Some(menu); // drops the previous one
+        })
+    };
+    // A hidden player comes back if the last other window is closed
+    let rescue = slint::Timer::default();
+    rescue.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(200), {
+        let (e, p, w, shown) = (equalizer.as_weak(), pl.as_weak(), main.as_weak(), main_shown.clone());
+        move || {
+            let (Some(e), Some(p), Some(m)) = (e.upgrade(), p.upgrade(), w.upgrade()) else { return };
+            if !shown.get() && !e.window().is_visible() && !p.window().is_visible() {
+                shown.set(true);
+                m.window().with_winit_window(|w| w.set_visible(true));
+            }
+        }
+    });
+    std::mem::forget(rescue);
+    macro_rules! wire_menu {
+        ($window:ident) => {{
+            let (from, show_menu) = ($window.as_weak(), show_menu.clone());
+            $window.on_menu(move |x, y| {
+                let Some(from) = from.upgrade() else { return };
+                let (at, s) = (from.window().position(), from.window().scale_factor());
+                let spot = slint::PhysicalPosition::new(at.x + (x * s) as i32, at.y + (y * s) as i32);
+                // Opened after the click has finished, so the clicked window keeps its pointer state
+                let show_menu = show_menu.clone();
+                slint::Timer::single_shot(std::time::Duration::from_millis(30), move || {
+                    show_menu(spot)
+                });
+            });
+        }};
+    }
+    wire_menu!(main);
+    wire_menu!(equalizer);
+    wire_menu!(pl);
     // These live as long as the process
     std::mem::forget((timer, analyzer, equalizer, pl, dialog, config));
     Ok(())

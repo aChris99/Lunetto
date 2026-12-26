@@ -14,3 +14,10 @@ Copy it to the skins folder (Configuration → Skins → Open skins folder). See
 - Style: `color`, `fill`, `font_size`, `bold`, `align` (`left`, `center`, `right`), button `text`.
 
 If a skin stops Lunetto from being usable, start it with `--default-skin`.
+
+## Equalizer and playlist
+Optional `[equalizer]` and `[playlist]` sections work like `[main]`; a missing or broken one keeps the default look.
+- Equalizer buttons `on`, `presets`, `close`; `vslider` ids `preamp`, `band0`–`band9`; text ids `preset`, `preamp`.
+- Playlist: a `list` element with id `list` (`color`, `fill`, `accent`, `highlight`, `alt`, `thumb`), buttons `add remove clear up down close`, a `resize` element.
+- `min_height` (playlist), and `anchor = "stretch"` or `"bottom"` for elements that follow its height.
+- Image buttons ignore clicks where alpha is below `hit_alpha` (default 32; 0 means rectangular). `hit` overrides this.
