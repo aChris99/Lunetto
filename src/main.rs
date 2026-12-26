@@ -95,8 +95,27 @@ fn main() -> Result<(), slint::PlatformError> {
         attributes
     }).select()?;
     let main = Main::new()?;
+    main.show()?;
+    let starter = Rc::new(slint::Timer::default());
+    let (handle, weak) = (starter.clone(), main.as_weak());
+    starter.start(slint::TimerMode::Repeated, std::time::Duration::from_millis(20), move || {
+        let Some(m) = weak.upgrade() else { return };
+        #[cfg(windows)]
+        {
+            let Some(h) = native(m.window()) else { return };
+            OWNER.store(h as isize, std::sync::atomic::Ordering::Relaxed);
+        }
+        handle.stop();
+        if let Err(e) = setup(&m) { m.set_message(e.to_string().into()); }
+    });
+    slint::run_event_loop()
+}
+
+/// Everything else. Window attributes are fixed at construction, so this must run after OWNER is set.
+fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     let pl = Playlist::new()?;
     let equalizer = Equalizer::new()?;
+    let dialog = PresetDialog::new()?;
     let settings = std::sync::Arc::new(eq::Settings::default());
     let gains = Rc::new(VecModel::from(vec![0.0f32; 11]));
     equalizer.set_gains(ModelRc::from(gains.clone()));
@@ -114,7 +133,7 @@ fn main() -> Result<(), slint::PlatformError> {
     equalizer.on_band({ let (apply, gains) = (apply.clone(), gains.clone()); move |i, v| { gains.set_row_data(i as usize, v); apply(); } });
     let store = Rc::new(RefCell::new(presets::Presets::load(presets::Presets::default_path())));
     let names = {
-        let (e, store) = (equalizer.as_weak(), store.clone());
+        let (e, store) = (dialog.as_weak(), store.clone());
         Rc::new(move || {
             let Some(e) = e.upgrade() else { return };
             let s = store.borrow();
@@ -126,26 +145,38 @@ fn main() -> Result<(), slint::PlatformError> {
         })
     };
     names();
-    equalizer.on_load({ let (apply, gains, store) = (apply.clone(), gains.clone(), store.clone()); move |i| {
+    dialog.on_load({ let (apply, gains, store, d) = (apply.clone(), gains.clone(), store.clone(), dialog.as_weak()); move |i| {
         if let Some(v) = store.borrow().get(i as usize) { gains.set_vec(v.to_vec()); apply(); }
+        if let Some(d) = d.upgrade() { let _ = d.hide(); }
     } });
-    equalizer.on_save({ let (e, gains, store, names) = (equalizer.as_weak(), gains.clone(), store.clone(), names.clone()); move |name| {
+    dialog.on_save({ let (e, gains, store, names) = (dialog.as_weak(), gains.clone(), store.clone(), names.clone()); move |name| {
         let Some(e) = e.upgrade() else { return };
         let mut v = [0.0; 11];
         for (i, g) in gains.iter().enumerate().take(11) { v[i] = g; }
         let result = store.borrow_mut().save(&name, v);
-        match result { Ok(()) => { names(); e.set_panel(0); } Err(err) => e.set_error(err.into()) }
+        match result { Ok(()) => { names(); { let _ = e.hide(); }; } Err(err) => e.set_error(err.into()) }
     } });
-    equalizer.on_open_delete({ let names = names.clone(); move || names() });
-    equalizer.on_mark({ let e = equalizer.as_weak(); move |i| if let Some(e) = e.upgrade() {
+    dialog.on_mark({ let e = dialog.as_weak(); move |i| if let Some(e) = e.upgrade() {
         let marks = e.get_marks();
         if let Some(v) = marks.row_data(i as usize) { marks.set_row_data(i as usize, !v); }
     } });
-    equalizer.on_delete({ let (e, store, names) = (equalizer.as_weak(), store.clone(), names.clone()); move || {
+    dialog.on_delete({ let (e, store, names) = (dialog.as_weak(), store.clone(), names.clone()); move || {
         let Some(e) = e.upgrade() else { return };
         let marks: Vec<bool> = e.get_marks().iter().collect();
         let result = store.borrow_mut().delete(&marks);
-        match result { Ok(()) => { names(); e.set_panel(0); } Err(err) => e.set_error(err.into()) }
+        match result { Ok(()) => { names(); { let _ = e.hide(); }; } Err(err) => e.set_error(err.into()) }
+    } });
+    dialog.on_cancel({ let d = dialog.as_weak(); move || if let Some(d) = d.upgrade() { let _ = d.hide(); } });
+    equalizer.on_open({ let (d, names, owner) = (dialog.as_weak(), names.clone(), main.as_weak()); move |mode| {
+        let (Some(d), Some(m)) = (d.upgrade(), owner.upgrade()) else { return };
+        names();
+        d.set_mode(mode);
+        d.set_name("".into());
+        if let Some(a) = work_area(m.window()) {
+            let s = m.window().scale_factor();
+            d.window().set_position(slint::PhysicalPosition::new(a.x + (a.w - (300.0 * s) as i32) / 2, a.y + (a.h - (260.0 * s) as i32) / 2));
+        }
+        let _ = d.show();
     } });
     equalizer.on_hide_me({ let w = equalizer.as_weak(); move || if let Some(w) = w.upgrade() { let _ = w.hide(); } });
     let (tx, status) = audio::start(settings.clone());
@@ -255,9 +286,11 @@ fn main() -> Result<(), slint::PlatformError> {
     });
 
     let drop_list = list.clone();
+    let (main_list, main_play) = (list.clone(), play.clone());
     let timer = slint::Timer::default();
     let weak = main.as_weak();
     let weak_first = pl.as_weak();
+    let weak_eq_open = equalizer.as_weak();
     let (mut shown, mut failures) = (false, 0);
     #[cfg(windows)]
     let (weak_pl, weak_eq) = (pl.as_weak(), equalizer.as_weak());
@@ -291,6 +324,8 @@ fn main() -> Result<(), slint::PlatformError> {
         m.set_duration(st.duration.max(1.0));
         if !m.get_seeking() { m.set_position(st.position); }
         m.set_state(st.state.into());
+        if let Some(e) = weak_eq_open.upgrade() { m.set_eq_open(e.window().is_visible()); }
+        if let Some(p) = weak_first.upgrade() { m.set_pl_open(p.window().is_visible()); }
         if let Some(e) = &st.error {
             // Stays visible after auto-advance, until the next user action
             let l = list.borrow();
@@ -337,6 +372,28 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     });
 
-    main.show()?;
-    slint::run_event_loop()
+    main.on_minimize({ let w = main.as_weak(); move || if let Some(w) = w.upgrade() { w.window().set_minimized(true); } });
+    // Several dropped files arrive as separate events: only the first of a batch clears the list
+    let last_drop = std::cell::Cell::new(None::<std::time::Instant>);
+    main.window().on_winit_window_event({
+        let (list, pl, refresh, play, tx) = (main_list, pl.as_weak(), refresh.clone(), main_play, tx.clone());
+        move |_, event| {
+            if let (WindowEvent::DroppedFile(file), Some(pl)) = (event, pl.upgrade()) {
+                let known = file.extension().and_then(|e| e.to_str())
+                    .is_some_and(|e| ["mp3","flac","wav","aac","ogg","m4a"].contains(&e.to_ascii_lowercase().as_str()));
+                if known {
+                    let first = last_drop.replace(Some(std::time::Instant::now())).map_or(true, |t| t.elapsed().as_millis() > 500);
+                    if first { let _ = tx.send(Cmd::Stop); list.borrow_mut().edit(2, None, vec![]); }
+                    list.borrow_mut().edit(0, None, vec![file.clone()]);
+                    pl.set_selected(-1);
+                    refresh();
+                    if first { play(0) }
+                }
+            }
+            EventResult::Propagate
+        }
+    });
+    // These live as long as the process
+    std::mem::forget((timer, analyzer, equalizer, pl, dialog));
+    Ok(())
 }

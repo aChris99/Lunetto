@@ -16,6 +16,9 @@ component Bar inherits Rectangle {
     in property <string> text;
     callback moved(length, length);
     callback close;
+    in property <bool> minimizable;
+    callback minimize;
+    if root.minimizable: Btn { x: parent.width - 56px; y: 1px; z: 1; width: 26px; height: 22px; text: "–"; clicked => { root.minimize(); } }
     height: 24px; background: #4b2e83;
     t := TouchArea { moved => { root.moved(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
     Text { x: 8px; text: root.text; color: #ffd45c; font-weight: 700; }
@@ -25,38 +28,82 @@ component Bar inherits Rectangle {
 // Colors a skin can override
 export global Skin { in-out property <color> spectrum-low: #7c4dcc; in-out property <color> spectrum-high: #ffd45c; }
 
+component Marquee inherits Rectangle {
+    in property <string> text;
+    height: 22px; clip: true;
+    property <length> offset;
+    property <length> start;
+    property <bool> long: probe.preferred-width > self.width;
+    property <length> cycle: max(1px, loop.preferred-width);
+    probe := Text { visible: false; text: root.text; font-size: 15px; }
+    loop := Text { x: -root.offset; width: self.preferred-width; visible: root.long; text: root.text + "   ●   "; font-size: 15px; color: white; }
+    Text { x: root.cycle - root.offset; width: self.preferred-width; visible: root.long; text: loop.text; font-size: 15px; color: white; }
+    Text { x: 0; width: self.preferred-width; visible: !root.long; text: root.text; font-size: 15px; color: white; }
+    changed text => { self.offset = 0; }
+    Timer { interval: 30ms; running: root.long && !t.pressed; triggered => { root.offset = mod(root.offset + 1px, root.cycle); } }
+    t := TouchArea {
+        pointer-event(e) => { if e.kind == PointerEventKind.down { root.start = root.offset; } }
+        moved => { if root.long { root.offset = mod(root.start - (self.mouse-x - self.pressed-x) + 20 * root.cycle, root.cycle); } }
+    }
+}
+component Icon inherits Path {
+    width: 10px; height: 10px; viewbox-width: 10; viewbox-height: 10; stroke: #ffd45c; stroke-width: 1.3px; fill: transparent;
+}
+// Small toggle with a Winamp-style lamp in its corner
+component Mini inherits Rectangle {
+    in property <string> icon;
+    in property <bool> on;
+    callback clicked;
+    width: 30px; height: 22px; border-radius: 3px; background: t.has-hover ? #3d3058 : #2a2240;
+    Icon { commands: root.icon; }
+    Rectangle { x: parent.width - 6px; y: 2px; width: 4px; height: 4px; background: root.on ? #ffd45c : #0d0a12; }
+    t := TouchArea { clicked => { root.clicked(); } }
+}
+
 export component Main inherits Window {
     title: "Lunetto"; no-frame: true; width: 480px; height: 180px; background: #17131f;
     in property <string> track: "No track";
     in property <string> time: "0:00";
-    in property <string> state: "Stopped";
     in property <string> total: "0:00";
+    in property <string> state: "Stopped";
+    in property <string> message;
     in property <[float]> levels;
+    in property <float> duration: 1;
+    in property <bool> eq-open;
+    in property <bool> pl-open;
+    in-out property <float> position;
+    in-out property <float> volume: 0.8;
+    in-out property <bool> muted;
     in-out property <bool> shuffle;
     in-out property <bool> repeat;
+    out property <bool> seeking;
     property <bool> lit: true;
     changed state => { self.lit = true; }
     Timer { interval: 1s; running: root.state == "Paused"; triggered => { root.lit = !root.lit; } }
-    in property <string> message;
-    in property <float> duration: 1;
-    in-out property <float> position;
-    in-out property <float> volume: 0.8;
-    out property <bool> seeking;
     callback command(int);
     callback seek(float);
     callback set-volume(float);
     callback drag(length, length);
+    callback minimize;
     init => { Palette.color-scheme = ColorScheme.dark; }
     VerticalLayout {
-        Bar { text: "☾ Lunetto"; moved(x, y) => { root.drag(x, y); } close => { root.command(6); } }
+        Bar { text: "☾ Lunetto"; minimizable: true; minimize => { root.minimize(); } moved(x, y) => { root.drag(x, y); } close => { root.command(6); } }
         VerticalLayout {
-            padding: 8px; spacing: 4px;
-            Text { text: root.track; color: white; overflow: elide; }
+            padding: 6px; spacing: 2px;
+            Marquee { text: root.track; }
             HorizontalLayout {
-                Text { text: root.time; color: #ffd45c; font-size: 18px; horizontal-stretch: 0; opacity: root.lit || root.state != "Paused" ? 1 : 0; }
-                Text { text: " / " + root.total; color: #ffd45c; font-size: 18px; horizontal-stretch: 0; }
+                height: 45px; spacing: 8px;
+                VerticalLayout {
+                    alignment: center;
+                    HorizontalLayout {
+                        Text { text: root.time; color: #ffd45c; font-size: 18px; opacity: root.lit || root.state != "Paused" ? 1 : 0; }
+                        Text { text: " / " + root.total; color: #ffd45c; font-size: 18px; }
+                    }
+                    Text { text: root.state; color: #b79cff; }
+                }
+                Text { horizontal-stretch: 1; text: root.message; color: #ff9d9d; font-size: 11px; wrap: word-wrap; overflow: elide; vertical-alignment: center; }
                 HorizontalLayout {
-                    height: 30px; spacing: 2px;
+                    width: 145px; spacing: 1px;
                     for level in root.levels: Rectangle {
                         Rectangle {
                             height: max(1px, parent.height * level); y: parent.height - self.height;
@@ -64,26 +111,41 @@ export component Main inherits Window {
                         }
                     }
                 }
-                Text { text: root.state; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
             }
             Slider {
                 maximum: root.duration; value <=> root.position;
                 changed => { root.seeking = true; }
                 released(v) => { root.seek(v); root.seeking = false; }
             }
-            Text { height: 28px; text: root.message; color: #ff9d9d; font-size: 11px; wrap: word-wrap; overflow: elide; }
             HorizontalLayout {
                 spacing: 4px;
-                Btn { icon: "M 0 0 H 2 V 10 H 0 Z M 10 0 L 2 5 L 10 10 Z"; clicked => { root.command(0); } }
-                Btn { icon: root.state == "Playing" ? "M 1 0 H 4 V 10 H 1 Z M 6 0 H 9 V 10 H 6 Z" : "M 1 0 L 10 5 L 1 10 Z"; clicked => { root.command(1); } }
-                Btn { icon: "M 0 0 H 10 V 10 H 0 Z"; clicked => { root.command(3); } }
-                Btn { icon: "M 0 0 L 8 5 L 0 10 Z M 8 0 H 10 V 10 H 8 Z"; clicked => { root.command(4); } }
-                Btn { text: "SHUF"; active: root.shuffle; clicked => { root.shuffle = !root.shuffle; } }
-                Btn { text: "REP"; active: root.repeat; clicked => { root.repeat = !root.repeat; } }
-                Btn { text: "EQ"; clicked => { root.command(7); } }
-                Btn { text: "PL"; clicked => { root.command(5); } }
-                Text { text: "Vol"; color: #b79cff; horizontal-alignment: right; vertical-alignment: center; }
-                Slider { width: 70px; maximum: 1; value <=> root.volume; changed(v) => { root.set-volume(v); } }
+                VerticalLayout { alignment: center; HorizontalLayout { spacing: 4px;
+                    Btn { icon: "M 0 0 H 2 V 10 H 0 Z M 10 0 L 2 5 L 10 10 Z"; clicked => { root.command(0); } }
+                    Btn { icon: root.state == "Playing" ? "M 1 0 H 4 V 10 H 1 Z M 6 0 H 9 V 10 H 6 Z" : "M 1 0 L 10 5 L 1 10 Z"; clicked => { root.command(1); } }
+                    Btn { icon: "M 0 0 H 10 V 10 H 0 Z"; clicked => { root.command(3); } }
+                    Btn { icon: "M 0 0 L 8 5 L 0 10 Z M 8 0 H 10 V 10 H 8 Z"; clicked => { root.command(4); } }
+                } }
+                Rectangle { width: 24px; Rectangle { width: 1px; background: #4b2e83; } }
+                Rectangle {
+                    width: 68px; height: 50px; border-width: 1px; border-color: #4b2e83; border-radius: 4px;
+                    VerticalLayout { padding: 2px; spacing: 2px;
+                        HorizontalLayout { spacing: 2px;
+                            Mini { icon: "M 0 2 H 3 L 7 8 H 10 M 0 8 H 3 L 7 2 H 10 M 8 0 L 10 2 L 8 4 M 8 6 L 10 8 L 8 10"; on: root.shuffle; clicked => { root.shuffle = !root.shuffle; } }
+                            Mini { icon: "M 7 2 C 3 0 0 2 0 5 C 0 8 3 10 6 9 C 9 8 10 6 9 4 M 7 0 L 7 2 L 5 4"; on: root.repeat; clicked => { root.repeat = !root.repeat; } }
+                        }
+                        HorizontalLayout { spacing: 2px;
+                            Mini { icon: "M 2 0 V 10 M 5 0 V 10 M 8 0 V 10 M 0 3 H 4 M 3 7 H 7 M 6 4 H 10"; on: root.eq-open; clicked => { root.command(7); } }
+                            Mini { icon: "M 0 2 H 10 M 0 5 H 10 M 0 8 H 6"; on: root.pl-open; clicked => { root.command(5); } }
+                        }
+                    }
+                }
+                Rectangle { horizontal-stretch: 1; }
+                Rectangle {
+                    width: 26px;
+                    Icon { commands: root.muted ? "M 0 3 H 2 L 5 0 V 10 L 2 7 H 0 Z M 6 3 L 10 7 M 10 3 L 6 7" : "M 0 3 H 2 L 5 0 V 10 L 2 7 H 0 Z M 7 3 Q 9 5 7 7 M 8 1 Q 12 5 8 9"; stroke: root.muted ? #ff9d9d : #ffd45c; width: 14px; height: 14px; }
+                    TouchArea { clicked => { root.muted = !root.muted; root.set-volume(root.muted ? 0 : root.volume); } }
+                }
+                Slider { width: 70px; maximum: 1; value <=> root.volume; changed(v) => { root.muted = false; root.set-volume(v); } }
             }
         }
     }
@@ -131,8 +193,8 @@ component VSlider inherits Rectangle {
     in property <float> value;
     in property <color> knob: #ffd45c;
     callback moved(float);
-    Rectangle { width: 2px; background: #3d3058; }
-    Rectangle { height: 1px; width: 70%; background: #3d3058; }
+    Rectangle { width: 2px; background: #5d47a0; }
+    for line in [0, 0.5, 1]: Rectangle { y: 4px + line * (parent.height - 9px); height: 1px; width: 70%; background: #5d47a0; }
     Rectangle { width: 18px; height: 8px; border-radius: 2px; background: root.knob; y: (12 - root.value) / 24 * (parent.height - self.height); }
     TouchArea {
         function apply() { root.moved(clamp(12 - (self.mouse-y - 4px) / (self.height - 8px) * 24, -12, 12)); }
@@ -147,25 +209,15 @@ component VSlider inherits Rectangle {
 export component Equalizer inherits Window {
     title: "Lunetto Equalizer"; no-frame: true; width: 480px; height: 180px; background: #17131f;
     in property <[float]> gains;
-    in property <[string]> names;
-    in property <[string]> user-names;
-    in property <[bool]> marks;
-    in property <string> error;
     in-out property <bool> enabled: true;
-    // 0 closed, 1 menu, 2 load, 3 save, 4 delete
-    in-out property <int> panel;
     callback band(int, float);
     callback toggled;
-    callback load(int);
-    callback save(string);
-    callback mark(int);
-    callback delete;
-    callback open-delete;
+    callback open(int);
     callback drag(length, length);
     callback hide-me;
     init => { Palette.color-scheme = ColorScheme.dark; }
     VerticalLayout {
-        Bar { text: "Equalizer"; moved(x, y) => { root.drag(x, y); } close => { root.panel = 0; root.hide-me(); } }
+        Bar { text: "Equalizer"; moved(x, y) => { root.drag(x, y); } close => { root.hide-me(); } }
         HorizontalLayout {
             padding: 4px; spacing: 8px;
             Btn { text: root.enabled ? "On" : "Off"; width: 44px; clicked => { root.enabled = !root.enabled; root.toggled(); } }
@@ -181,9 +233,9 @@ export component Equalizer inherits Window {
                     Rectangle {
                         background: #2a2240; border-color: #7c4dcc; border-width: 1px;
                         VerticalLayout {
-                            Btn { text: "Load"; clicked => { root.panel = 2; } }
-                            Btn { text: "Save"; clicked => { root.panel = 3; } }
-                            Btn { text: "Delete"; clicked => { root.open-delete(); root.panel = 4; } }
+                            Btn { text: "Load..."; clicked => { root.open(2); } }
+                            Btn { text: "Save..."; clicked => { root.open(3); } }
+                            Btn { text: "Delete..."; clicked => { root.open(4); } }
                         }
                     }
                 }
@@ -196,38 +248,43 @@ export component Equalizer inherits Window {
                 VSlider { value: root.gains[10]; knob: #b79cff; moved(v) => { root.band(10, v); } }
                 Text { text: "Pre " + (round(root.gains[10] * 10) / 10) + " dB"; color: #b79cff; font-size: 10px; horizontal-alignment: center; }
             }
-            Rectangle { width: 1px; background: #4b2e83; }
             for i in 10: VerticalLayout {
                 VSlider { value: root.gains[i]; moved(v) => { root.band(i, v); } }
                 Text { text: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i]; color: #b79cff; font-size: 10px; horizontal-alignment: center; }
             }
         }
     }
-    if root.panel != 0: Rectangle {
-        y: 24px; height: parent.height - 24px; background: #17131fee;
-        TouchArea { }
-        VerticalLayout {
-            padding: 8px; spacing: 4px;
-            if root.panel == 2: ListView {
-                for name[i] in root.names: Btn { text: name; clicked => { root.load(i); root.panel = 0; } }
-            }
-            if root.panel == 3: VerticalLayout {
-                spacing: 6px;
-                field := LineEdit { placeholder-text: "Preset name"; init => { self.focus(); } }
-                Text { text: root.error; color: #ff9d9d; font-size: 11px; }
-                Btn { text: "Save"; clicked => { root.save(field.text); } }
-                Btn { text: "Cancel"; clicked => { root.panel = 0; } }
-            }
-            if root.panel == 4: VerticalLayout {
-                spacing: 4px;
-                ListView {
-                    for name[i] in root.user-names: Btn { text: (root.marks[i] ? "[x] " : "[ ] ") + name; clicked => { root.mark(i); } }
-                }
-                Text { text: root.error; color: #ff9d9d; font-size: 11px; }
-                Btn { text: "Delete"; clicked => { root.delete(); } }
-                Btn { text: "Cancel"; clicked => { root.panel = 0; } }
-            }
-            if root.panel != 4: Btn { text: "Close"; visible: root.panel == 2; clicked => { root.panel = 0; } }
+}
+
+export component PresetDialog inherits Window {
+    title: root.mode == 2 ? "Load preset" : root.mode == 3 ? "Save preset" : "Delete presets";
+    width: 300px; height: 260px; background: #17131f;
+    in property <int> mode;
+    in property <[string]> names;
+    in property <[string]> user-names;
+    in property <[bool]> marks;
+    in property <string> error;
+    in-out property <string> name;
+    callback load(int);
+    callback save(string);
+    callback mark(int);
+    callback delete;
+    callback cancel;
+    init => { Palette.color-scheme = ColorScheme.dark; }
+    VerticalLayout {
+        padding: 10px; spacing: 6px;
+        if root.mode == 2: ListView { for n[i] in root.names: Btn { text: n; clicked => { root.load(i); } } }
+        if root.mode == 3: VerticalLayout {
+            alignment: start; spacing: 8px;
+            LineEdit { placeholder-text: "Preset name"; text <=> root.name; accepted => { root.save(root.name); } init => { self.focus(); } }
+            Btn { text: "Save"; clicked => { root.save(root.name); } }
         }
+        if root.mode == 4: VerticalLayout {
+            spacing: 4px;
+            ListView { for n[i] in root.user-names: Btn { text: (root.marks[i] ? "[x] " : "[ ] ") + n; clicked => { root.mark(i); } } }
+            Btn { text: "Delete"; clicked => { root.delete(); } }
+        }
+        Text { text: root.error; color: #ff9d9d; font-size: 11px; wrap: word-wrap; }
+        Btn { text: "Cancel"; clicked => { root.cancel(); } }
     }
 }
