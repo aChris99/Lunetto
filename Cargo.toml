@@ -10,6 +10,11 @@ slint = { version = "1.8", default-features = false, features = ["std", "compat-
 rodio = { version = "0.21", default-features = false, features = ["playback","symphonia-mp3","symphonia-flac","wav","vorbis","symphonia-aac","symphonia-isomp4"] }
 rfd = "0.15"
 
+zip = { version = "2", default-features = false, features = ["deflate"] }
+toml = "0.8"
+serde = { version = "1", features = ["derive"] }
+image = { version = "0.25", default-features = false, features = ["png", "webp"] }
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 windows-sys = { version = "0.59", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_UI_WindowsAndMessaging"] }

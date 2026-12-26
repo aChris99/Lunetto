@@ -23,7 +23,7 @@ component Bar inherits Rectangle {
     if root.configurable: TouchArea {
         x: 0; width: 28px; z: 1; mouse-cursor: pointer;
         clicked => { root.configure(); }
-        Text { text: "☾"; font-size: 17px; color: parent.has-hover ? white : #ffd45c; }
+        Path { width: 14px; height: 14px; viewbox-width: 10; viewbox-height: 10; fill: parent.has-hover ? white : #ffd45c; commands: "M 7 0 A 5 5 0 1 0 10 7 A 4 4 0 0 1 7 0 Z"; }
     }
     if root.minimizable: Btn { x: parent.width - 56px; y: 1px; z: 1; width: 26px; height: 22px; text: "–"; clicked => { root.minimize(); } }
     height: 24px; background: #4b2e83;
@@ -42,10 +42,12 @@ component Marquee inherits Rectangle {
     property <length> start;
     property <bool> long: probe.preferred-width > self.width;
     property <length> cycle: max(1px, loop.preferred-width);
-    probe := Text { visible: false; text: root.text; font-size: 15px; }
-    loop := Text { x: -root.offset; width: self.preferred-width; visible: root.long; text: root.text + "   ●   "; font-size: 15px; color: white; }
-    Text { x: root.cycle - root.offset; width: self.preferred-width; visible: root.long; text: loop.text; font-size: 15px; color: white; }
-    Text { x: 0; width: self.preferred-width; visible: !root.long; text: root.text; font-size: 15px; color: white; }
+    probe := Text { visible: false; text: root.text; font-size: root.size; }
+    in property <color> ink: white;
+    in property <length> size: 15px;
+    loop := Text { x: -root.offset; width: self.preferred-width; visible: root.long; text: root.text + "   ●   "; font-size: root.size; color: root.ink; }
+    Text { x: root.cycle - root.offset; width: self.preferred-width; visible: root.long; text: loop.text; font-size: root.size; color: root.ink; }
+    Text { x: 0; width: self.preferred-width; visible: !root.long; text: root.text; font-size: root.size; color: root.ink; }
     changed text => { self.offset = 0; }
     Timer { interval: 30ms; running: root.long && !t.pressed; triggered => { root.offset = mod(root.offset + 1px, root.cycle); } }
     t := TouchArea {
@@ -67,8 +69,39 @@ component Mini inherits Rectangle {
     t := TouchArea { clicked => { root.clicked(); } }
 }
 
+export struct SkinEl {
+    kind: int, id: string, text: string, x: length, y: length, w: length, h: length,
+    hx: length, hy: length, hw: length, hh: length, color: color, fill: color, font-size: length, bold: bool, align: int,
+    normal: image, hover: image, pressed: image, active: image, knob: image,
+    has-normal: bool, has-hover: bool, has-pressed: bool, has-active: bool, has-knob: bool,
+}
+
 export component Main inherits Window {
-    title: "Lunetto"; no-frame: true; width: 480px; height: 180px; background: #17131f;
+    title: "Lunetto"; no-frame: true; width: root.skinned ? root.skin-w : 480px; height: root.skinned ? root.skin-h : 180px;
+    background: root.skinned ? root.skin-bg : #17131f;
+    in property <bool> skinned;
+    in property <length> skin-w;
+    in property <length> skin-h;
+    in property <color> skin-bg;
+    in property <[SkinEl]> elements;
+    function is-on(id: string) -> bool {
+        return id == "play" ? root.state == "Playing" : id == "shuffle" ? root.shuffle : id == "repeat" ? root.repeat
+            : id == "mute" ? root.muted : id == "eq" ? root.eq-open : id == "playlist" ? root.pl-open : false;
+    }
+    function act(id: string) {
+        if id == "previous" { root.command(0); }
+        if id == "play" { root.command(1); }
+        if id == "stop" { root.command(3); }
+        if id == "next" { root.command(4); }
+        if id == "playlist" { root.command(5); }
+        if id == "close" { root.command(6); }
+        if id == "eq" { root.command(7); }
+        if id == "config" { root.command(8); }
+        if id == "minimize" { root.minimize(); }
+        if id == "shuffle" { root.shuffle = !root.shuffle; }
+        if id == "repeat" { root.repeat = !root.repeat; }
+        if id == "mute" { root.muted = !root.muted; root.set-volume(root.muted ? 0 : root.volume); }
+    }
     in property <string> track: "No track";
     in property <string> time: "0:00";
     in property <string> total: "0:00";
@@ -93,7 +126,7 @@ export component Main inherits Window {
     callback drag(length, length);
     callback minimize;
     init => { Palette.color-scheme = ColorScheme.dark; }
-    VerticalLayout {
+    if !root.skinned: VerticalLayout {
         Bar { text: "Lunetto"; configurable: true; configure => { root.command(8); } minimizable: true; minimize => { root.minimize(); } moved(x, y) => { root.drag(x, y); } close => { root.command(6); } }
         VerticalLayout {
             padding: 6px; spacing: 2px;
@@ -155,6 +188,60 @@ export component Main inherits Window {
                 Slider { width: 70px; maximum: 1; value <=> root.volume; changed(v) => { root.muted = false; root.set-volume(v); } }
             }
         }
+    }
+    for e in (root.skinned ? root.elements : []): box := Rectangle {
+        x: e.x; y: e.y; width: e.w; height: e.h;
+        property <bool> on: root.is-on(e.id);
+        if e.kind == 0: Rectangle { background: e.has-normal ? transparent : e.fill; Image { width: 100%; height: 100%; source: e.normal; } }
+        if e.kind == 1 && e.id == "title": Marquee { width: 100%; height: 100%; text: root.track; ink: e.color; size: e.font-size; }
+        if e.kind == 1 && e.id != "title": Text {
+            width: 100%; height: 100%; color: e.color; font-size: e.font-size; font-weight: e.bold ? 700 : 400; overflow: elide; vertical-alignment: center;
+            horizontal-alignment: e.align == 1 ? center : e.align == 2 ? right : left;
+            text: e.id == "time" ? root.time : e.id == "total" ? root.total : e.id == "state" ? root.state : e.id == "message" ? root.message : e.text;
+            opacity: e.id != "time" || root.lit || root.state != "Paused" ? 1 : 0;
+        }
+        if e.kind == 2: Rectangle {
+            x: e.hx; y: e.hy; width: e.hw; height: e.hh;
+            face := Rectangle {
+                x: -e.hx; y: -e.hy; width: e.w; height: e.h;
+                background: e.has-normal ? transparent : box.on || t.has-hover ? #7c4dcc : e.fill;
+                Image { width: 100%; height: 100%; source: t.pressed && e.has-pressed ? e.pressed : box.on && e.has-active ? e.active : t.has-hover && e.has-hover ? e.hover : e.normal; }
+                Text { text: e.text; color: e.color; font-size: e.font-size; }
+            }
+            t := TouchArea { clicked => { root.act(e.id); } }
+        }
+        if e.kind == 3: Rectangle {
+            property <float> value: e.id == "seek" ? root.position / max(1, root.duration) : root.volume;
+            Rectangle { height: e.has-normal ? parent.height : 3px; background: e.has-normal ? transparent : e.fill; Image { width: 100%; height: 100%; source: e.normal; } }
+            Rectangle {
+                x: 0; width: parent.width * clamp(parent.value, 0, 1); height: e.has-active ? parent.height : 3px; clip: true;
+                background: e.has-active ? transparent : e.color;
+                Image { x: 0; width: e.w; height: 100%; source: e.active; }
+            }
+            Rectangle {
+                width: e.has-knob ? parent.height : 6px; x: (parent.width - self.width) * clamp(parent.value, 0, 1);
+                background: e.has-knob ? transparent : e.color;
+                Image { width: 100%; height: 100%; source: e.knob; }
+            }
+            TouchArea {
+                function apply() {
+                    if e.id == "seek" { root.seeking = true; root.position = clamp(self.mouse-x / self.width, 0, 1) * root.duration; }
+                    if e.id == "volume" { root.muted = false; root.volume = clamp(self.mouse-x / self.width, 0, 1); root.set-volume(root.volume); }
+                }
+                moved => { self.apply(); }
+                pointer-event(p) => {
+                    if p.kind == PointerEventKind.down { self.apply(); }
+                    if p.kind == PointerEventKind.up && e.id == "seek" { root.seek(root.position); root.seeking = false; }
+                }
+            }
+        }
+        if e.kind == 4: HorizontalLayout {
+            spacing: 1px;
+            for level in root.levels: Rectangle {
+                Rectangle { height: max(1px, parent.height * level); y: parent.height - self.height; background: @linear-gradient(0deg, e.fill, level > 0.6 ? e.color : e.fill); }
+            }
+        }
+        if e.kind == 5: TouchArea { moved => { root.drag(self.mouse-x - self.pressed-x, self.mouse-y - self.pressed-y); } }
     }
 }
 
@@ -369,6 +456,11 @@ export component Config inherits Window {
     in property <string> status;
     in property <string> version;
     in-out property <int> tab;
+    in property <[string]> skins;
+    in property <bool> trial;
+    callback choose(int);
+    callback keep;
+    callback open-folder;
     callback toggle(int);
     callback apply;
     callback open-defaults;
@@ -381,6 +473,7 @@ export component Config inherits Window {
         HorizontalLayout {
             padding: 6px; spacing: 4px;
             Btn { text: "File Associations"; active: root.tab == 0; clicked => { root.tab = 0; } }
+            Btn { text: "Skins"; active: root.tab == 2; clicked => { root.tab = 2; } }
             Btn { text: "About"; active: root.tab == 1; clicked => { root.tab = 1; } }
         }
         if root.tab == 0: VerticalLayout {
@@ -388,6 +481,13 @@ export component Config inherits Window {
             for f[i] in root.formats: Btn { text: (root.checked[i] ? "[x]  ." : "[  ]  .") + f; clicked => { root.toggle(i); } }
             Btn { text: "Apply associations"; clicked => { root.apply(); } }
             Btn { text: "Open Windows default apps"; clicked => { root.open-defaults(); } }
+            Text { text: root.status; color: #b79cff; wrap: word-wrap; }
+        }
+        if root.tab == 2: VerticalLayout {
+            padding: 12px; spacing: 6px;
+            ListView { for name[i] in root.skins: Btn { text: name; clicked => { root.choose(i); } } }
+            if root.trial: Btn { text: "Keep this skin (reverts in 15 seconds)"; active: true; clicked => { root.keep(); } }
+            Btn { text: "Open skins folder"; clicked => { root.open-folder(); } }
             Text { text: root.status; color: #b79cff; wrap: word-wrap; }
         }
         if root.tab == 1: VerticalLayout {

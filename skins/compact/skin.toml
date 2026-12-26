@@ -1,0 +1,148 @@
+format = 1
+name = "Compact"
+version = "1.0"
+
+[main]
+size = [275, 116]
+background = "#14101c"
+
+[[main.element]]
+type = "image"
+id = "titlebar"
+rect = [0, 0, 275, 16]
+fill = "#4b2e83"
+
+[[main.element]]
+type = "drag"
+id = "move"
+rect = [0, 0, 275, 16]
+z = 1
+
+[[main.element]]
+type = "button"
+id = "config"
+rect = [2, 1, 14, 14]
+z = 2
+text = "C"
+
+[[main.element]]
+type = "text"
+id = "brand"
+rect = [20, 1, 100, 14]
+text = "LUNETTO"
+bold = true
+font_size = 10
+
+[[main.element]]
+type = "button"
+id = "minimize"
+rect = [241, 1, 14, 14]
+z = 2
+text = "-"
+
+[[main.element]]
+type = "button"
+id = "close"
+rect = [258, 1, 14, 14]
+z = 2
+text = "x"
+
+[[main.element]]
+type = "text"
+id = "time"
+rect = [8, 22, 56, 22]
+font_size = 18
+
+[[main.element]]
+type = "spectrum"
+id = "spectrum"
+rect = [8, 46, 56, 20]
+color = "#ffd45c"
+fill = "#7c4dcc"
+
+[[main.element]]
+type = "text"
+id = "title"
+rect = [72, 22, 196, 18]
+color = "#ffffff"
+font_size = 12
+
+[[main.element]]
+type = "text"
+id = "state"
+rect = [72, 44, 196, 14]
+color = "#b79cff"
+font_size = 10
+
+[[main.element]]
+type = "slider"
+id = "seek"
+rect = [8, 72, 260, 10]
+
+[[main.element]]
+type = "button"
+id = "previous"
+rect = [8, 90, 24, 18]
+text = "|<"
+font_size = 10
+
+[[main.element]]
+type = "button"
+id = "play"
+rect = [34, 90, 24, 18]
+text = ">"
+font_size = 10
+
+[[main.element]]
+type = "button"
+id = "stop"
+rect = [60, 90, 24, 18]
+text = "[]"
+font_size = 10
+
+[[main.element]]
+type = "button"
+id = "next"
+rect = [86, 90, 24, 18]
+text = ">|"
+font_size = 10
+
+[[main.element]]
+type = "slider"
+id = "volume"
+rect = [118, 94, 60, 10]
+
+[[main.element]]
+type = "button"
+id = "mute"
+rect = [184, 90, 16, 18]
+text = "M"
+font_size = 9
+
+[[main.element]]
+type = "button"
+id = "shuffle"
+rect = [201, 90, 16, 18]
+text = "S"
+font_size = 9
+
+[[main.element]]
+type = "button"
+id = "repeat"
+rect = [218, 90, 16, 18]
+text = "R"
+font_size = 9
+
+[[main.element]]
+type = "button"
+id = "eq"
+rect = [235, 90, 16, 18]
+text = "EQ"
+font_size = 9
+
+[[main.element]]
+type = "button"
+id = "playlist"
+rect = [252, 90, 16, 18]
+text = "PL"
+font_size = 9

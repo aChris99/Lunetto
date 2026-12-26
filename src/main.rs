@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod audio;
 mod eq;
+mod skin;
 mod assoc;
 mod state;
 mod spectrum;
@@ -128,6 +129,62 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
     config.set_formats(ModelRc::new(VecModel::from(assoc::FORMATS.map(slint::SharedString::from).to_vec())));
     config.set_checked(ModelRc::from(checks.clone()));
     config.set_version(env!("CARGO_PKG_VERSION").into());
+    let folder = state_path().with_file_name("skins");
+    let choice = state_path().with_file_name("skin.txt");
+    let kept = Rc::new(RefCell::new(std::fs::read_to_string(&choice).unwrap_or_default()));
+    let current = Rc::new(RefCell::new(String::new()));
+    let wear = {
+        let (folder, w, c) = (folder.clone(), main.as_weak(), config.as_weak());
+        Rc::new(move |name: &str| -> bool {
+            let (Some(m), Some(c)) = (w.upgrade(), c.upgrade()) else { return false };
+            if name.is_empty() { m.set_skinned(false); c.set_status("".into()); return true; }
+            match skin::load(&folder.join(name)) {
+                Ok(s) => {
+                    m.set_skin_w(s.size[0] as f32);
+                    m.set_skin_h(s.size[1] as f32);
+                    m.set_skin_bg(s.background);
+                    m.set_elements(ModelRc::new(VecModel::from(s.elements)));
+                    m.set_skinned(true);
+                    c.set_status(if s.warnings > 0 { format!("{} skin items could not be used", s.warnings).into() } else { "".into() });
+                    true
+                }
+                Err(e) => { c.set_status(e.into()); false }
+            }
+        })
+    };
+    // Holding the fallback in a flag file means a skin that crashes on trial is never saved
+    if !std::env::args().any(|a| a == "--default-skin") {
+        let name = kept.borrow().clone();
+        if !wear(&name) { wear(""); }
+    }
+    let revert = Rc::new(slint::Timer::default());
+    config.on_choose({ let (c, wear, revert, kept, current) = (config.as_weak(), wear.clone(), revert.clone(), kept.clone(), current.clone()); move |i| {
+        let Some(c) = c.upgrade() else { return };
+        let Some(name) = c.get_skins().row_data(i as usize) else { return };
+        let name = if i == 0 { String::new() } else { name.to_string() };
+        if !wear(&name) { return; }
+        *current.borrow_mut() = name;
+        c.set_trial(true);
+        let (c, wear, kept) = (c.as_weak(), wear.clone(), kept.clone());
+        revert.start(slint::TimerMode::SingleShot, std::time::Duration::from_secs(15), move || {
+            wear(&kept.borrow());
+            if let Some(c) = c.upgrade() { c.set_trial(false); }
+        });
+    } });
+    config.on_keep({ let (c, revert) = (config.as_weak(), revert.clone()); move || {
+        revert.stop();
+        *kept.borrow_mut() = current.borrow().clone();
+        let saved = choice.parent().map_or(Ok(()), std::fs::create_dir_all).and_then(|_| std::fs::write(&choice, current.borrow().as_bytes()));
+        if let Some(c) = c.upgrade() { c.set_trial(false); if let Err(e) = saved { c.set_status(e.to_string().into()); } }
+    } });
+    config.on_open_folder({ let folder = folder.clone(); move || { let _ = std::fs::create_dir_all(&folder); assoc::open(&folder.display().to_string()); } });
+    let skins_in = move || {
+        let mut names: Vec<slint::SharedString> = std::fs::read_dir(&folder).into_iter().flatten().flatten()
+            .map(|f| f.file_name().to_string_lossy().into_owned()).filter(|n| n.to_ascii_lowercase().ends_with(".zip")).map(Into::into).collect();
+        names.sort();
+        names.insert(0, "Default".into());
+        ModelRc::new(VecModel::from(names))
+    };
     config.on_toggle({ let checks = checks.clone(); move |i| if let Some(v) = checks.row_data(i as usize) { checks.set_row_data(i as usize, !v); } });
     config.on_apply({ let (c, checks) = (config.as_weak(), checks.clone()); move || {
         let wanted: Vec<bool> = checks.iter().collect();
@@ -296,6 +353,7 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
                 },
                 8 => if let Some(c) = weak_config.upgrade() {
                     checks.set_vec(assoc::FORMATS.map(assoc::is_registered).to_vec());
+                    c.set_skins(skins_in());
                     let _ = c.show();
                 },
                 _ => { let _ = slint::quit_event_loop(); }
@@ -419,7 +477,7 @@ fn setup(main: &Main) -> Result<(), slint::PlatformError> {
                 if !placed[i] {
                     // Just opened: never leave it somewhere unreachable
                     let Some(area) = work_area(w) else { placed[i] = !cfg!(windows); continue };
-                    let tall = if key == "pl" { saved.get::<f32>("pl_h").unwrap_or(300.0) } else { 180.0 };
+                    let tall = if key == "pl" { saved.get::<f32>("pl_h").unwrap_or(300.0) } else { 0.0 };
                     let want = snap::Rect {
                         x: saved.get(&format!("{key}_x")).unwrap_or(at.x), y: saved.get(&format!("{key}_y")).unwrap_or(at.y),
                         w: size.width as i32, h: (size.height as i32).max((tall * w.scale_factor()).round() as i32),
